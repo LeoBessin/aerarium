@@ -5,6 +5,7 @@ import type {
   DashboardCard,
   Settings,
   AerariumData,
+  ImportRule,
 } from '@/types'
 
 const BASE = '/api'
@@ -63,6 +64,16 @@ export const api = {
     get: () => req<DashboardCard[]>('/dashboard'),
     save: (cards: DashboardCard[]) =>
       req<DashboardCard[]>('/dashboard', { method: 'PUT', body: JSON.stringify(cards) }),
+  },
+  imports: {
+    rules: () => req<ImportRule[]>('/imports/rules'),
+    deleteRule: (id: string) =>
+      req<{ deleted: number }>(`/imports/rules/${id}`, { method: 'DELETE' }),
+    commit: (transactions: Omit<Transaction, 'id'>[], rules: Omit<ImportRule, 'id'>[]) =>
+      req<{ created: number; skipped: number }>('/imports/commit', {
+        method: 'POST',
+        body: JSON.stringify({ transactions, rules }),
+      }),
   },
   settings: {
     get: () => req<Settings>('/settings'),

@@ -7,6 +7,17 @@ export interface Transaction {
   type: TransactionType
   categories: string[]
   date: string // ISO 8601
+  /** Bank reference of an imported transaction, used to skip it on re-import. */
+  importRef?: string
+}
+
+/** Learned mapping from a bank statement label to how the user files it. */
+export interface ImportRule {
+  id: string
+  /** Normalized bank label (see bankKey() in lib/bankImport). */
+  key: string
+  label: string
+  categories: string[]
 }
 
 export interface Period {
@@ -61,4 +72,5 @@ export interface AerariumData {
   budgets: Budget[]
   dashboard: DashboardCard[]
   settings: Settings
+  importRules: ImportRule[]
 }

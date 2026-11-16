@@ -33,6 +33,23 @@ export function isoToday(): string {
   return new Date().toISOString().split('T')[0]
 }
 
+/** Built-in categories, offered even before any transaction uses them. */
+export const DEFAULT_CATEGORIES = [
+  'Food', 'Transport', 'Housing', 'Health', 'Entertainment',
+  'Utilities', 'Shopping', 'Education', 'Travel', 'Other',
+]
+
+/** Category suggestions: the built-ins, then your own, each ordered by how often you use them. */
+export function suggestCategories(transactions: { categories: string[] }[]): string[] {
+  const freq: Record<string, number> = {}
+  transactions.forEach(t => t.categories.forEach(c => { freq[c] = (freq[c] ?? 0) + 1 }))
+  const known = [...DEFAULT_CATEGORIES].sort((a, b) => (freq[b] ?? 0) - (freq[a] ?? 0))
+  const custom = Object.keys(freq)
+    .filter(c => !DEFAULT_CATEGORIES.includes(c))
+    .sort((a, b) => freq[b] - freq[a])
+  return [...known, ...custom]
+}
+
 export function getDaysInRange(from: string, to: string): number {
   const a = new Date(from)
   const b = new Date(to)

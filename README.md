@@ -18,6 +18,7 @@ A self-hosted personal finance tracker. Track transactions, define periods, buil
   - **Category Breakdown** — transaction totals by label within each category, one tab per category
 - **Monthly budgets** — set spending caps per category
 - **Password protection** — single master password via environment variable, session cookie with 24h TTL
+- **Bank CSV import** — upload your bank's CSV export from the Transactions page. Each merchant is matched to your existing labels and categories (or the bank's own category as a fallback), likely duplicates of manual entries are unchecked, and internal transfers are skipped. Your corrections are saved as rules, so the next import is classified automatically and re-importing the same file adds nothing.
 - **Import / Export** — full data backup and restore as JSON from the Settings page
 
 ---

@@ -5,6 +5,7 @@ import DashboardPage from '@/pages/DashboardPage'
 import TransactionsPage from '@/pages/TransactionsPage'
 import CalendarPage from '@/pages/CalendarPage'
 import SettingsPage from '@/pages/SettingsPage'
+import ImportPage from '@/pages/ImportPage'
 import { LockScreen } from '@/components/auth/LockScreen'
 import { api, AuthError } from '@/lib/api'
 
@@ -32,6 +33,7 @@ export default function App() {
         <Route element={<AppLayout onLogout={() => setAuthed(false)} />}>
           <Route path="/" element={<DashboardPage />} />
           <Route path="/transactions" element={<TransactionsPage />} />
+          <Route path="/transactions/import" element={<ImportPage />} />
           <Route path="/calendar" element={<CalendarPage />} />
           <Route path="/settings" element={<SettingsPage />} />
         </Route>

@@ -5,13 +5,8 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Badge } from '@/components/ui/badge'
-import { cn, isoToday, categoryColor, formatCurrency, latestByLabel } from '@/lib/utils'
+import { cn, isoToday, categoryColor, formatCurrency, latestByLabel, suggestCategories } from '@/lib/utils'
 import type { Transaction } from '@/types'
-
-const FALLBACK_CATEGORIES = [
-  'Food', 'Transport', 'Housing', 'Health', 'Entertainment',
-  'Utilities', 'Shopping', 'Education', 'Travel', 'Other',
-]
 
 interface Props {
   open: boolean
@@ -31,15 +26,7 @@ export function TransactionSheet({ open, onOpenChange, transaction, allTransacti
   const [catInput, setCatInput] = useState('')
   const [saving, setSaving] = useState(false)
 
-  // Sort suggestions by usage frequency across all transactions
-  const suggestedCategories = useMemo(() => {
-    const freq: Record<string, number> = {}
-    allTransactions.forEach(t => t.categories.forEach(c => { freq[c] = (freq[c] ?? 0) + 1 }))
-    const known = [...FALLBACK_CATEGORIES].sort((a, b) => (freq[b] ?? 0) - (freq[a] ?? 0))
-    const custom = Object.keys(freq).filter(c => !FALLBACK_CATEGORIES.includes(c))
-      .sort((a, b) => freq[b] - freq[a])
-    return [...known, ...custom]
-  }, [allTransactions])
+  const suggestedCategories = useMemo(() => suggestCategories(allTransactions), [allTransactions])
 
   // Label autocomplete: newest transaction per label, filtered by current input
   const [labelFocused, setLabelFocused] = useState(false)

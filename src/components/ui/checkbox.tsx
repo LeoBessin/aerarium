@@ -1,6 +1,6 @@
 import * as React from 'react'
 import * as CheckboxPrimitive from '@radix-ui/react-checkbox'
-import { Check } from 'lucide-react'
+import { Check, Minus } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 const Checkbox = React.forwardRef<
@@ -10,13 +10,15 @@ const Checkbox = React.forwardRef<
   <CheckboxPrimitive.Root
     ref={ref}
     className={cn(
-      'peer h-4 w-4 shrink-0 rounded-sm border border-border bg-surface-overlay focus:outline-none focus:ring-1 focus:ring-accent data-[state=checked]:bg-accent data-[state=checked]:border-accent disabled:opacity-50',
+      'peer h-4 w-4 shrink-0 rounded-sm border border-border bg-surface-overlay focus:outline-none focus:ring-1 focus:ring-accent data-[state=checked]:bg-accent data-[state=checked]:border-accent data-[state=indeterminate]:bg-accent data-[state=indeterminate]:border-accent disabled:opacity-50',
       className
     )}
     {...props}
   >
     <CheckboxPrimitive.Indicator className="flex items-center justify-center">
-      <Check className="h-3 w-3 text-white" />
+      {props.checked === 'indeterminate'
+        ? <Minus className="h-3 w-3 text-white" />
+        : <Check className="h-3 w-3 text-white" />}
     </CheckboxPrimitive.Indicator>
   </CheckboxPrimitive.Root>
 ))

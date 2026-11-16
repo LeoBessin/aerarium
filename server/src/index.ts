@@ -9,6 +9,7 @@ import periodsRouter from './routes/periods.js'
 import budgetsRouter from './routes/budgets.js'
 import dashboardRouter from './routes/dashboard.js'
 import settingsRouter from './routes/settings.js'
+import importsRouter from './routes/imports.js'
 import authRouter, { isValidSession, COOKIE_NAME } from './routes/auth.js'
 
 if (!process.env.AERARIUM_PASSWORD) {
@@ -21,7 +22,12 @@ const PORT = process.env.PORT ? parseInt(process.env.PORT) : 3001
 const CORS_ORIGIN = process.env.CORS_ORIGIN ?? 'http://localhost:5173'
 
 app.use(cors({ origin: CORS_ORIGIN, credentials: true }))
-app.use(express.json())
+// Full-data restores and CSV imports exceed the 100kb default, but only those two
+// routes get the big limit, and only once the session is checked (below).
+const LARGE_BODY_PATHS = ['/api/settings/import', '/api/imports/commit']
+const smallJson = express.json()
+const largeJson = express.json({ limit: '10mb' })
+app.use((req, res, next) => (LARGE_BODY_PATHS.includes(req.path) ? next() : smallJson(req, res, next)))
 app.use(cookieParser())
 
 // Health check (public)
@@ -40,11 +46,14 @@ app.use('/api', (req, res, next) => {
   next()
 })
 
+app.use(LARGE_BODY_PATHS, largeJson)
+
 app.use('/api/transactions', transactionsRouter)
 app.use('/api/periods', periodsRouter)
 app.use('/api/budgets', budgetsRouter)
 app.use('/api/dashboard', dashboardRouter)
 app.use('/api/settings', settingsRouter)
+app.use('/api/imports', importsRouter)
 
 // Serve built frontend in production
 const __dirname = path.dirname(fileURLToPath(import.meta.url))

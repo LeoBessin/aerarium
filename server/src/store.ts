@@ -6,19 +6,24 @@ import type { AerariumData } from '../../src/types/index.js'
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const DATA_PATH = path.resolve(__dirname, '../../data/aerarium.json')
 
-const DEFAULT_DATA: AerariumData = {
-  transactions: [],
-  periods: [],
-  budgets: [],
-  dashboard: [],
-  settings: { currency: 'EUR' },
+/** A fresh object each call: callers mutate what readData returns, so a shared
+ *  default would leak those mutations into every later fallback. */
+function defaultData(): AerariumData {
+  return {
+    transactions: [],
+    periods: [],
+    budgets: [],
+    dashboard: [],
+    settings: { currency: 'EUR' },
+    importRules: [],
+  }
 }
 
 function ensureDataFile(): void {
   const dir = path.dirname(DATA_PATH)
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
   if (!fs.existsSync(DATA_PATH)) {
-    fs.writeFileSync(DATA_PATH, JSON.stringify(DEFAULT_DATA, null, 2), 'utf-8')
+    fs.writeFileSync(DATA_PATH, JSON.stringify(defaultData(), null, 2), 'utf-8')
   }
 }
 
@@ -26,7 +31,7 @@ export function readData(): AerariumData {
   ensureDataFile()
   try {
     const raw = fs.readFileSync(DATA_PATH, 'utf-8')
-    const data: AerariumData = { ...DEFAULT_DATA, ...JSON.parse(raw) }
+    const data: AerariumData = { ...defaultData(), ...JSON.parse(raw) }
     // Migrate legacy card types
     data.dashboard = data.dashboard.map(card => ({
       ...card,
@@ -41,7 +46,7 @@ export function readData(): AerariumData {
     }))
     return data
   } catch {
-    return DEFAULT_DATA
+    return defaultData()
   }
 }
 

@@ -1,5 +1,6 @@
 import { useState, useMemo } from 'react'
-import { Plus, Trash2, ArrowUpDown, ArrowUp, ArrowDown, Search } from 'lucide-react'
+import { Plus, Trash2, ArrowUpDown, ArrowUp, ArrowDown, Search, FileUp } from 'lucide-react'
+import { useNavigate } from 'react-router-dom'
 import { useTransactions } from '@/hooks/useTransactions'
 import { useSettings } from '@/hooks/useSettings'
 import { TransactionSheet } from './TransactionSheet'
@@ -16,6 +17,7 @@ type SortDir = 'asc' | 'desc'
 export function TransactionTable() {
   const { transactions, loading, create, update, remove, bulkRemove } = useTransactions()
   const { settings } = useSettings()
+  const navigate = useNavigate()
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [sheetOpen, setSheetOpen] = useState(false)
   const [editing, setEditing] = useState<Transaction | null>(null)
@@ -116,6 +118,11 @@ export function TransactionTable() {
             Delete {selected.size}
           </Button>
         )}
+
+        <Button variant="outline" size="sm" onClick={() => navigate('/transactions/import')}>
+          <FileUp className="h-3.5 w-3.5" />
+          Import CSV
+        </Button>
 
         <Button
           size="sm"
