@@ -57,7 +57,13 @@ export function errorMessage(e: unknown, fallback: string): string {
 const pendingIds = new Set<string>()
 export const isPendingDelete = (id: string) => pendingIds.has(id)
 
-const unsettled = new Set<() => void>()
+const unsettled = new Set<() => Promise<void>>()
+
+/** Send every delete still waiting for its Undo window, and wait for them:
+ *  signing out first, so none goes out later with someone else's session. */
+export async function flushPendingDeletes(): Promise<void> {
+  await Promise.all([...unsettled].map(f => f()))
+}
 
 /**
  * Hide items now and delete them on the server once the Undo toast closes.
@@ -97,17 +103,17 @@ export function deleteWithUndo({ title, ids, hide, restore, commit }: {
       ids.forEach(id => pendingIds.delete(id))
     }
   }
-  const flush = () => { void settle(false) }
+  const flush = () => settle(false)
   unsettled.add(flush)
 
   notify({
     title,
     duration: 6000,
     action: { label: 'Undo', onClick: () => { void settle(true) } },
-    onClose: flush,
+    onClose: () => { void flush() },
   })
 }
 
 if (typeof window !== 'undefined') {
-  window.addEventListener('pagehide', () => [...unsettled].forEach(f => f()))
+  window.addEventListener('pagehide', () => { void flushPendingDeletes() })
 }

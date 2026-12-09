@@ -1,5 +1,5 @@
 import { Router } from 'express'
-import { readData, writeData } from '../store.js'
+import { userStore } from '../auth.js'
 import { v4 as uuid } from 'uuid'
 import { importCommitInput } from '../../../src/lib/schemas.js'
 import { parse } from '../validate.js'
@@ -8,16 +8,16 @@ import type { Transaction } from '../../../src/types/index.js'
 
 const router = Router()
 
-router.get('/rules', (_req, res) => {
-  res.json(readData().importRules)
+router.get('/rules', (req, res) => {
+  res.json(userStore(req).read().importRules)
 })
 
 router.delete('/rules/:id', (req, res) => {
-  const data = readData()
+  const data = userStore(req).read()
   const before = data.importRules.length
   data.importRules = data.importRules.filter(r => r.id !== req.params.id)
   if (data.importRules.length === before) return res.status(404).json({ error: 'Not found' })
-  writeData(data)
+  userStore(req).write(data)
   res.json({ deleted: 1 })
 })
 
@@ -30,7 +30,7 @@ router.post('/commit', (req, res) => {
   const body = parse(importCommitInput, req.body, res)
   if (!body) return
 
-  const data = readData()
+  const data = userStore(req).read()
   if (!accountsExist(data, body.transactions.map(t => t.accountId), res)) return
   // A row turned into a transfer keeps its bank reference there
   const knownRefs = new Set([...data.transactions, ...data.transfers].map(t => t.importRef).filter(Boolean))
@@ -48,7 +48,7 @@ router.post('/commit', (req, res) => {
     else data.importRules.push({ ...rule, id: uuid() })
   }
 
-  writeData(data)
+  userStore(req).write(data)
   res.status(201).json({ created: created.length, skipped: body.transactions.length - created.length })
 })
 

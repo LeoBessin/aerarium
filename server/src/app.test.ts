@@ -1,17 +1,10 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import fs from 'fs'
-import os from 'os'
 import path from 'path'
-import type { AddressInfo } from 'net'
-import type { Server } from 'http'
+import { Client, json, seedUser, startServer, tempDir, type SeededUser, type TestServer } from './__testing__/helpers.js'
 
-// Each run gets its own data folder; the app reads these at import time.
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aerarium-test-'))
-const DATA = path.join(dir, 'aerarium.json')
-const BACKUPS = path.join(dir, 'backups')
-process.env.AERARIUM_DATA_FILE = DATA
-process.env.AERARIUM_PASSWORD = 'correct horse'
-delete process.env.CORS_ORIGIN
+// Each run gets its own data folder, never data/
+const dir = tempDir()
 
 const seed = {
   transactions: [{ id: 't1', label: 'Coffee', amount: 3.5, type: 'expense', date: '2026-12-01', categories: ['Food'] }],
@@ -22,76 +15,35 @@ const seed = {
   importRules: [],
 }
 
-let server: Server
-let base = ''
-let cookie = ''
-let attempts: Map<string, unknown>
+let srv: TestServer
+let me: SeededUser
+let client: Client
+let DATA = ''
+let BACKUPS = ''
 
-const api = (p: string, init: RequestInit = {}) =>
-  fetch(`${base}${p}`, {
-    ...init,
-    headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}), ...init.headers },
-  })
-const send = (method: string, p: string, body?: unknown) => api(p, { method, body: body === undefined ? undefined : JSON.stringify(body) })
-const login = (password: string, headers: Record<string, string> = {}) =>
-  fetch(`${base}/api/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify({ password }) })
+const api = (p: string, init: RequestInit = {}) => client.fetch(p, init)
+const send = (method: string, p: string, body?: unknown) => client.send(method, p, body)
 const readFile = () => fs.readFileSync(DATA, 'utf-8')
-/** Response bodies are untyped JSON; the assertions are what check their shape. */
-const json = (res: Response): Promise<any> => res.json()
 
 beforeAll(async () => {
-  const { createApp } = await import('./app.js')
-  ;({ attempts } = await import('./routes/auth.js'))
-  server = createApp().listen(0, '127.0.0.1')
-  await new Promise(resolve => server.once('listening', resolve))
-  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  srv = await startServer(dir)
+  me = await seedUser(srv, 'admin', { role: 'admin' })
+  DATA = me.dataFile
+  BACKUPS = path.join(me.dir, 'backups')
 })
 
-afterAll(() => {
-  server?.close()
+afterAll(async () => {
+  await srv?.close()
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
 beforeEach(async () => {
   fs.rmSync(BACKUPS, { recursive: true, force: true })
+  fs.mkdirSync(me.dir, { recursive: true })
   fs.writeFileSync(DATA, JSON.stringify(seed))
-  attempts.clear()
-  const res = await login('correct horse')
-  cookie = res.headers.get('set-cookie')!.split(';')[0]
-})
-
-describe('login', () => {
-  it('locks an IP out after 5 wrong passwords, even for the right one', async () => {
-    for (let i = 0; i < 5; i++) expect((await login('wrong')).status).toBe(401)
-    expect((await login('wrong')).status).toBe(401) // 6th failure starts the lock
-    const locked = await login('correct horse')
-    expect(locked.status).toBe(429)
-    expect(Number(locked.headers.get('retry-after'))).toBeGreaterThan(50)
-    expect((await json(locked)).error).toMatch(/Too many wrong passwords/)
-  })
-
-  it('a success clears the count', async () => {
-    for (let i = 0; i < 4; i++) await login('wrong')
-    expect((await login('correct horse')).status).toBe(200)
-    expect(attempts.size).toBe(0)
-  })
-
-  it('rejects a password sent as something other than text', async () => {
-    const res = await fetch(`${base}/api/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"password":["correct horse"]}' })
-    expect(res.status).toBe(401)
-  })
-
-  it('sets a Secure cookie when the proxy says the page is HTTPS, and only then', async () => {
-    expect((await login('correct horse')).headers.get('set-cookie')).not.toMatch(/Secure/i)
-    const https = await login('correct horse', { 'X-Forwarded-Proto': 'https' })
-    expect(https.headers.get('set-cookie')).toMatch(/; Secure/i)
-    expect(https.headers.get('set-cookie')).toMatch(/HttpOnly/i)
-  })
-
-  it('protects the API', async () => {
-    cookie = ''
-    expect((await api('/api/transactions')).status).toBe(401)
-  })
+  srv.ctx.ipLimiter.attempts.clear()
+  srv.ctx.userLimiter.attempts.clear()
+  client = await new Client(srv).signIn(me)
 })
 
 describe('validation', () => {
@@ -169,7 +121,7 @@ describe('data file safety', () => {
 
   it('leaves no temp files behind', async () => {
     await send('POST', '/api/transactions', { label: 'X', amount: 1, type: 'expense', date: '2026-12-01', categories: [] })
-    expect(fs.readdirSync(dir).filter(f => f.endsWith('.tmp'))).toEqual([])
+    expect(fs.readdirSync(me.dir).filter(f => f.endsWith('.tmp'))).toEqual([])
   })
 })
 

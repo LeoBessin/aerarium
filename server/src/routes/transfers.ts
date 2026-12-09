@@ -1,14 +1,14 @@
 import { Router } from 'express'
 import { v4 as uuid } from 'uuid'
-import { readData, writeData } from '../store.js'
+import { userStore } from '../auth.js'
 import { transferCreateInput, transferInput } from '../../../src/lib/schemas.js'
 import { parse } from '../validate.js'
 import { accountsExist } from '../accounts.js'
 
 const router = Router()
 
-router.get('/', (_req, res) => {
-  res.json(readData().transfers)
+router.get('/', (req, res) => {
+  res.json(userStore(req).read().transfers)
 })
 
 /**
@@ -20,7 +20,7 @@ router.get('/', (_req, res) => {
 router.post('/', (req, res) => {
   const input = parse(transferCreateInput, req.body, res)
   if (!input) return
-  const data = readData()
+  const data = userStore(req).read()
   if (!accountsExist(data, [input.fromAccountId, input.toAccountId], res)) return
   const { replaceTransactionId, ...fields } = input
   let importRef = fields.importRef
@@ -32,12 +32,12 @@ router.post('/', (req, res) => {
   }
   const transfer = { ...fields, ...(importRef ? { importRef } : {}), id: uuid() }
   data.transfers.push(transfer)
-  writeData(data)
+  userStore(req).write(data)
   res.status(201).json(transfer)
 })
 
 router.put('/:id', (req, res) => {
-  const data = readData()
+  const data = userStore(req).read()
   const idx = data.transfers.findIndex(t => t.id === req.params.id)
   if (idx === -1) return res.status(404).json({ error: 'Not found' })
   const { id: _ignored, ...current } = data.transfers[idx]
@@ -45,16 +45,16 @@ router.put('/:id', (req, res) => {
   if (!input) return
   if (!accountsExist(data, [input.fromAccountId, input.toAccountId], res)) return
   data.transfers[idx] = { ...input, id: req.params.id }
-  writeData(data)
+  userStore(req).write(data)
   res.json(data.transfers[idx])
 })
 
 router.delete('/:id', (req, res) => {
-  const data = readData()
+  const data = userStore(req).read()
   const before = data.transfers.length
   data.transfers = data.transfers.filter(t => t.id !== req.params.id)
   if (data.transfers.length === before) return res.status(404).json({ error: 'Not found' })
-  writeData(data)
+  userStore(req).write(data)
   res.json({ deleted: 1 })
 })
 

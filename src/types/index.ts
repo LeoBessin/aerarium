@@ -150,3 +150,20 @@ export interface AerariumData {
   accounts: Account[]
   transfers: Transfer[]
 }
+
+// ── Users (people who sign in; not bank accounts) ──────────────────────────
+
+export type UserRole = 'admin' | 'member'
+
+/** A user as the server shows it: never the password hash or TOTP secret. */
+export interface PublicUser {
+  id: string
+  username: string
+  role: UserRole
+  createdAt: string
+  disabled: boolean
+  /** Signed in with a temporary password: it has to be changed first. */
+  mustChangePassword: boolean
+  totpEnabled: boolean
+  recoveryCodesLeft: number
+}

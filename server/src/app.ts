@@ -12,13 +12,25 @@ import backupsRouter from './routes/backups.js'
 import recurringRouter from './routes/recurring.js'
 import accountsRouter from './routes/accounts.js'
 import transfersRouter from './routes/transfers.js'
-import authRouter, { isValidSession, COOKIE_NAME } from './routes/auth.js'
+import { authRouter } from './routes/auth.js'
+import { usersRouter } from './routes/users.js'
+import { createAuthContext, requirePasswordChanged, requireSession, type AuthContext } from './auth.js'
 import { errorHandler } from './validate.js'
-import { STATIC_DIR } from './paths.js'
+import { resolveDataDir, STATIC_DIR } from './paths.js'
 
-/** The Express app, without listening: index.ts starts it, tests drive it directly. */
-export function createApp() {
+export interface AppOptions {
+  /** Where users.json, sessions.json and users/ live. Defaults to resolveDataDir(). */
+  dataDir?: string
+}
+
+/**
+ * The Express app, without listening: index.ts starts it, tests drive it
+ * directly. Its users, sessions and sign-in counters are in app.locals.auth.
+ */
+export function createApp(options: AppOptions = {}) {
   const app = express()
+  const auth: AuthContext = createAuthContext(options.dataDir ?? resolveDataDir())
+  app.locals.auth = auth
 
   // Which proxies may set X-Forwarded-For / -Proto. The default trusts loopback
   // and private networks: nginx on the same host, or in front of a Docker
@@ -49,18 +61,11 @@ export function createApp() {
   // Health check (public)
   app.get('/health', (_req, res) => res.json({ ok: true }))
 
-  // Auth routes (public)
-  app.use('/api/auth', authRouter)
+  // Sign-in (public; each route checks its own step)
+  app.use('/api/auth', authRouter(auth))
 
-  // Auth middleware for all other API routes
-  app.use('/api', (req, res, next) => {
-    const token = req.cookies?.[COOKIE_NAME]
-    if (!isValidSession(token)) {
-      res.status(401).json({ error: 'Unauthorized' })
-      return
-    }
-    next()
-  })
+  // Everything else needs a full session, and gets that user's data only
+  app.use('/api', requireSession(auth), requirePasswordChanged)
 
   app.use(LARGE_BODY_PATHS, largeJson)
 
@@ -74,6 +79,7 @@ export function createApp() {
   app.use('/api/recurring', recurringRouter)
   app.use('/api/accounts', accountsRouter)
   app.use('/api/transfers', transfersRouter)
+  app.use('/api/users', usersRouter(auth))
   // An unknown API path is an error, not the app's HTML page
   app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }))
 

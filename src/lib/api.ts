@@ -9,6 +9,8 @@ import type {
   RecurringRule,
   Account,
   Transfer,
+  PublicUser,
+  UserRole,
 } from '@/types'
 
 /** A recurring rule as the client edits it: the server sets id and lastCreated. */
@@ -25,11 +27,29 @@ export interface BackupInfo {
   modifiedAt: string
 }
 
-export class AuthError extends Error {}
+/**
+ * A 401: not signed in, or a sign-in step refused (wrong password or code).
+ * `restart`: the half-done sign-in has ended; start again from the password.
+ */
+export class AuthError extends Error {
+  constructor(message: string, readonly restart = false) {
+    super(message)
+  }
+}
 
-/** Fired when the server rejects the session (expired, or the server restarted
- *  and lost its in-memory sessions). App listens for it and shows the lock screen. */
+/** Fired when the server rejects the session (expired, signed out elsewhere,
+ *  password changed…). App listens for it and shows the sign-in screen. */
 export const LOCKED_EVENT = 'aerarium:locked'
+
+/** How far a browser is through signing in: password done, code next ('totp'),
+ *  or authenticator to set up first ('totp-setup'); 'full' is signed in. */
+export type SignInStage = 'full' | 'totp' | 'totp-setup'
+
+/** A new TOTP secret, to scan (uri, as a QR code) or type in (secret). */
+export interface TotpSetup {
+  secret: string
+  uri: string
+}
 
 async function send(path: string, options?: RequestInit): Promise<Response> {
   const res = await fetch(`${BASE}${path}`, {
@@ -38,9 +58,11 @@ async function send(path: string, options?: RequestInit): Promise<Response> {
     ...options,
   })
   if (res.status === 401) {
-    // A wrong password on the lock screen is a 401 too, but not a lost session
-    if (path !== '/auth/login') window.dispatchEvent(new Event(LOCKED_EVENT))
-    throw new AuthError('Unauthorized')
+    let body: { error?: string; restart?: boolean } = {}
+    try { body = await res.json() } catch { /* not JSON */ }
+    // Sign-in steps answer 401 to a wrong password or code: not a lost session
+    if (!path.startsWith('/auth/')) window.dispatchEvent(new Event(LOCKED_EVENT))
+    throw new AuthError(body.error ?? 'Unauthorized', body.restart ?? false)
   }
   if (!res.ok) {
     const body = await res.text()
@@ -58,10 +80,50 @@ async function req<T>(path: string, options?: RequestInit): Promise<T> {
 // Transactions
 export const api = {
   auth: {
-    login: (password: string) =>
-      req<{ ok: boolean }>('/auth/login', { method: 'POST', body: JSON.stringify({ password }) }),
+    /** Step 1. Opens a short pre-auth session for the code (or the authenticator setup). */
+    login: (username: string, password: string) =>
+      req<{ stage: SignInStage }>('/auth/login', { method: 'POST', body: JSON.stringify({ username, password }) }),
+    /** Step 2: a code from the authenticator, or a recovery code. */
+    totp: (code: string) =>
+      req<{ user: PublicUser; usedRecoveryCode?: boolean }>('/auth/totp', { method: 'POST', body: JSON.stringify({ code }) }),
+    /** First sign-in without an authenticator: a secret to scan… */
+    totpSetup: () => req<TotpSetup>('/auth/totp/setup', { method: 'POST' }),
+    /** …then a code from it. The recovery codes are shown once, here. */
+    totpSetupConfirm: (code: string) =>
+      req<{ user: PublicUser; recoveryCodes: string[] }>('/auth/totp/setup/confirm', { method: 'POST', body: JSON.stringify({ code }) }),
+    me: () => req<{ stage: SignInStage; user: PublicUser }>('/auth/me'),
     logout: () =>
       req<{ ok: boolean }>('/auth/logout', { method: 'POST' }),
+  },
+  /** The signed-in user's own account (not bank accounts). */
+  profile: {
+    changePassword: (currentPassword: string, newPassword: string) =>
+      req<{ user: PublicUser }>('/users/me/password', { method: 'PUT', body: JSON.stringify({ currentPassword, newPassword }) }),
+    changeUsername: (username: string) =>
+      req<{ user: PublicUser }>('/users/me/username', { method: 'PUT', body: JSON.stringify({ username }) }),
+    signOutOthers: () => req<{ ok: boolean }>('/users/me/sign-out-others', { method: 'POST' }),
+    /** Move to a new authenticator: password first, then a code from the new one. */
+    totpSetup: (password: string) =>
+      req<TotpSetup>('/users/me/totp/setup', { method: 'POST', body: JSON.stringify({ password }) }),
+    totpConfirm: (code: string) =>
+      req<{ user: PublicUser; recoveryCodes: string[] }>('/users/me/totp/confirm', { method: 'POST', body: JSON.stringify({ code }) }),
+    newRecoveryCodes: (code: string) =>
+      req<{ user: PublicUser; recoveryCodes: string[] }>('/users/me/totp/recovery-codes', { method: 'POST', body: JSON.stringify({ code }) }),
+  },
+  /** Admins only. */
+  users: {
+    list: () => req<PublicUser[]>('/users'),
+    create: (username: string, password: string, role: UserRole) =>
+      req<PublicUser>('/users', { method: 'POST', body: JSON.stringify({ username, password, role }) }),
+    update: (id: string, change: { role?: UserRole; disabled?: boolean }) =>
+      req<PublicUser>(`/users/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(change) }),
+    /** A temporary password: they choose a new one at their next sign-in. */
+    setPassword: (id: string, password: string) =>
+      req<PublicUser>(`/users/${encodeURIComponent(id)}/password`, { method: 'PUT', body: JSON.stringify({ password }) }),
+    resetTotp: (id: string) =>
+      req<PublicUser>(`/users/${encodeURIComponent(id)}/totp/reset`, { method: 'POST' }),
+    delete: (id: string, confirmUsername: string) =>
+      req<{ deleted: number }>(`/users/${encodeURIComponent(id)}`, { method: 'DELETE', body: JSON.stringify({ confirmUsername }) }),
   },
   transactions: {
     list: () => req<Transaction[]>('/transactions'),

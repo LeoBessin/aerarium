@@ -4,21 +4,17 @@ import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { Coins, Menu, Plus } from 'lucide-react'
 import { Sidebar } from './Sidebar'
 
-interface Props {
-  onLogout: () => void
-}
-
 /**
  * Sidebar on the left from md up. Below that, a top bar with a menu button
  * opens the same sidebar as a drawer (a Radix dialog: Esc and a tap outside
  * close it, focus stays inside while it's open).
  */
-export function AppLayout({ onLogout }: Props) {
+export function AppLayout() {
   const [menuOpen, setMenuOpen] = useState(false)
   const location = useLocation()
 
-  // Following a link closes the drawer
-  useEffect(() => { setMenuOpen(false) }, [location.pathname])
+  // Following a link closes the drawer (the user menu's links only change the #hash)
+  useEffect(() => { setMenuOpen(false) }, [location.pathname, location.hash])
 
   return (
     <div className="flex h-dvh bg-background text-text-primary overflow-hidden">
@@ -29,7 +25,7 @@ export function AppLayout({ onLogout }: Props) {
         Skip to content
       </a>
       <div className="hidden md:flex">
-        <Sidebar onLogout={onLogout} />
+        <Sidebar />
       </div>
 
       <div className="flex flex-1 flex-col min-w-0">
@@ -48,7 +44,7 @@ export function AppLayout({ onLogout }: Props) {
                 className="fixed inset-y-0 left-0 z-50 shadow-2xl data-[state=open]:animate-in data-[state=open]:slide-in-from-left-full duration-200 focus:outline-none"
               >
                 <DialogPrimitive.Title className="sr-only">Menu</DialogPrimitive.Title>
-                <Sidebar onLogout={onLogout} drawer />
+                <Sidebar drawer />
               </DialogPrimitive.Content>
             </DialogPrimitive.Portal>
           </DialogPrimitive.Root>

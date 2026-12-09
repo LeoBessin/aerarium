@@ -1,6 +1,6 @@
 /*
  * Aerarium service worker. It only makes the app shell load fast and open
- * offline (to the lock screen or a "can't reach the server" message); it never
+ * offline (to the sign-in screen or a "can't reach the server" message); it never
  * stores your data:
  * - /api/… is never touched, so no financial data lands in the browser's cache.
  * - Page loads go to the network first; the last index.html is the offline fallback.

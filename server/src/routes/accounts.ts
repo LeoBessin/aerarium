@@ -1,34 +1,34 @@
 import { Router } from 'express'
 import { v4 as uuid } from 'uuid'
-import { readData, writeData } from '../store.js'
+import { userStore } from '../auth.js'
 import { accountInput } from '../../../src/lib/schemas.js'
 import { parse } from '../validate.js'
 
 const router = Router()
 
-router.get('/', (_req, res) => {
-  res.json(readData().accounts)
+router.get('/', (req, res) => {
+  res.json(userStore(req).read().accounts)
 })
 
 router.post('/', (req, res) => {
   const input = parse(accountInput, req.body, res)
   if (!input) return
-  const data = readData()
+  const data = userStore(req).read()
   const account = { ...input, id: uuid() }
   data.accounts.push(account)
-  writeData(data)
+  userStore(req).write(data)
   res.status(201).json(account)
 })
 
 router.put('/:id', (req, res) => {
-  const data = readData()
+  const data = userStore(req).read()
   const idx = data.accounts.findIndex(a => a.id === req.params.id)
   if (idx === -1) return res.status(404).json({ error: 'Not found' })
   const { id: _ignored, ...current } = data.accounts[idx]
   const input = parse(accountInput, { ...current, ...req.body }, res)
   if (!input) return
   data.accounts[idx] = { ...input, id: req.params.id }
-  writeData(data)
+  userStore(req).write(data)
   res.json(data.accounts[idx])
 })
 
@@ -37,7 +37,7 @@ router.put('/:id', (req, res) => {
  * either orphan its transactions or erase transfers; archiving keeps both.
  */
 router.delete('/:id', (req, res) => {
-  const data = readData()
+  const data = userStore(req).read()
   const id = req.params.id
   if (!data.accounts.some(a => a.id === id)) return res.status(404).json({ error: 'Not found' })
   const used =
@@ -55,7 +55,7 @@ router.delete('/:id', (req, res) => {
     const { accountId: _a, ...rest } = r
     return rest
   })
-  writeData(data)
+  userStore(req).write(data)
   res.json({ deleted: 1 })
 })
 

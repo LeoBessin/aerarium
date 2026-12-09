@@ -11,5 +11,5 @@
     "baseUrl": "."
   },
   "include": ["server/src"],
-  "exclude": ["server/src/**/*.test.ts"]
+  "exclude": ["server/src/**/*.test.ts", "server/src/__testing__"]
 }
