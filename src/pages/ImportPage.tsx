@@ -1,16 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ArrowLeft, ChevronRight, FileUp, Plus, X } from 'lucide-react'
+import { ArrowLeft, ChevronRight, FileUp, Plus } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
+import { CategoryChips } from '@/components/ui/category-chips'
 import { useSettings } from '@/hooks/useSettings'
 import { api } from '@/lib/api'
 import {
   buildImport, buildLabelIndex, decodeCsv, needsReview, parseBankCsv,
   type ClassSource, type ImportGroup, type ImportRow,
 } from '@/lib/bankImport'
-import { categoryColor, cn, formatCurrency, formatDate, suggestCategories } from '@/lib/utils'
+import { cn, formatCurrency, formatDate, suggestCategories } from '@/lib/utils'
 import type { Transaction } from '@/types'
 
 /**
@@ -473,19 +474,7 @@ function CategoryEditor({ value, known, onChange }: { value: string[]; known: st
 
   return (
     <div className="flex flex-wrap items-center gap-1 min-h-8">
-      {value.map(cat => (
-        <button
-          key={cat}
-          type="button"
-          onClick={() => onChange(value.filter(c => c !== cat))}
-          className="chip inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-2xs font-medium transition-opacity hover:opacity-70"
-          style={{ '--chip': categoryColor(cat) } as React.CSSProperties}
-          title="Remove"
-        >
-          {cat}
-          <X className="h-2.5 w-2.5" />
-        </button>
-      ))}
+      <CategoryChips value={value} onChange={onChange} />
       <div className="relative">
         <Plus className="absolute left-1.5 top-1/2 -translate-y-1/2 h-3 w-3 text-text-muted pointer-events-none" />
         <input

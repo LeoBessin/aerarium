@@ -3,9 +3,8 @@ import { X, Plus } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Badge } from '@/components/ui/badge'
-import { cn, isoToday, categoryColor, formatCurrency, latestByLabel, suggestCategories } from '@/lib/utils'
+import { CategoryChips } from '@/components/ui/category-chips'
+import { cn, isoToday, formatCurrency, latestByLabel, suggestCategories } from '@/lib/utils'
 import { roundCents } from '@/lib/money'
 import type { Transaction } from '@/types'
 
@@ -101,10 +100,6 @@ export function TransactionSheet({ open, onOpenChange, transaction, allTransacti
       setCategories(prev => [...prev, trimmed])
     }
     setCatInput('')
-  }
-
-  function removeCategory(cat: string) {
-    setCategories(prev => prev.filter(c => c !== cat))
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -276,20 +271,10 @@ export function TransactionSheet({ open, onOpenChange, transaction, allTransacti
           <div className="space-y-1.5">
             <Label>Categories</Label>
             {categories.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 mb-2">
-                {categories.map(cat => (
-                  <button
-                    key={cat}
-                    type="button"
-                    onClick={() => removeCategory(cat)}
-                    className="chip inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-2xs font-medium transition-opacity hover:opacity-70"
-                    style={{ '--chip': categoryColor(cat) } as React.CSSProperties}
-                  >
-                    {cat}
-                    <X className="h-2.5 w-2.5" />
-                  </button>
-                ))}
-              </div>
+              <CategoryChips value={categories} onChange={setCategories} className="gap-1.5 mb-2" />
+            )}
+            {categories.length > 1 && (
+              <p className="text-2xs text-text-muted">The starred category is the main one: charts count the transaction there. Click another to change it.</p>
             )}
             <div className="flex gap-2">
               <Input

@@ -36,11 +36,12 @@ export function CardBuilder({ open, onOpenChange, periods, onAdd }: Props) {
   // meaningful total. The Net Balance card covers income minus expenses.
   const [direction, setDirection] = useState<'income' | 'expense'>('expense')
   const [topN, setTopN] = useState('5')
+  const [categoryMode, setCategoryMode] = useState<'main' | 'all'>('main')
   const [periodId, setPeriodId] = useState<string>('__all__')
 
   function reset() {
     setStep(0); setCardType(null); setChartType('bar')
-    setTitle(''); setDirection('expense'); setTopN('5'); setPeriodId('__all__')
+    setTitle(''); setDirection('expense'); setTopN('5'); setPeriodId('__all__'); setCategoryMode('main')
   }
 
   function handleClose() { reset(); onOpenChange(false) }
@@ -64,6 +65,7 @@ export function CardBuilder({ open, onOpenChange, periods, onAdd }: Props) {
       config: {
         direction: cardType === 'total' || cardType === 'top-categories' || cardType === 'top-category-per-period' || cardType === 'category-breakdown' ? direction : undefined,
         topN: cardType === 'top-categories' ? parseInt(topN) : undefined,
+        categoryMode: offersCategoryMode && categoryMode === 'all' ? 'all' : undefined,
         periodId: periodId !== '__all__' ? periodId : undefined,
       },
       layout: { x: 0, y: 9999, w: 4, h: 3 },
@@ -73,6 +75,10 @@ export function CardBuilder({ open, onOpenChange, periods, onAdd }: Props) {
   }
 
   const selectedTypeDef = CARD_TYPES.find(x => x.type === cardType)
+  // A pie always counts main categories: overlapping tags would make slices add up to more than 100%
+  const offersCategoryMode =
+    (cardType === 'top-categories' && chartType !== 'pie') ||
+    cardType === 'top-category-per-period' || cardType === 'category-breakdown'
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
@@ -149,6 +155,37 @@ export function CardBuilder({ open, onOpenChange, periods, onAdd }: Props) {
                     </button>
                   ))}
                 </div>
+              </div>
+            )}
+
+            {offersCategoryMode && (
+              <div className="space-y-1.5">
+                <Label>Transactions with several categories</Label>
+                <div className="flex gap-2">
+                  {([
+                    ['main', 'Main category only'],
+                    ['all', 'Every category'],
+                  ] as const).map(([mode, text]) => (
+                    <button
+                      key={mode}
+                      onClick={() => setCategoryMode(mode)}
+                      aria-pressed={categoryMode === mode}
+                      className={cn(
+                        'flex-1 py-1.5 rounded-md border text-sm font-medium transition-colors',
+                        categoryMode === mode
+                          ? 'border-accent bg-accent/10 text-accent'
+                          : 'border-border text-text-muted hover:text-text-secondary'
+                      )}
+                    >
+                      {text}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-xs text-text-muted">
+                  {categoryMode === 'main'
+                    ? 'Each transaction counts once, in its first category, so the bars add up to the total.'
+                    : 'A transaction counts fully in each of its categories: useful for tags, but bars overlap.'}
+                </p>
               </div>
             )}
 

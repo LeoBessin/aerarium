@@ -165,10 +165,26 @@ describe('category cards', () => {
     expect(r.map(c => c.name)).not.toContain('Salary')
   })
 
-  it('count a multi-category transaction in each category (documented behaviour)', () => {
-    const r = topCategories(data, card('top-categories'), DEC)
-    expect(r.find(c => c.name === 'Food')?.value).toBe(280)
+  it('count a transaction once, in its main (first) category, so parts add up to the total', () => {
+    const r = topCategories(data, card('top-categories', { topN: 10 }), DEC)
+    expect(r).toEqual([{ name: 'Food', value: 280 }, { name: 'Transport', value: 120 }])
+    expect(r.reduce((s, c) => s + c.value, 0)).toBe(totalCard(data, card('total'), DEC, NOW).total)
+  })
+
+  it('can count every category instead, as overlapping tags', () => {
+    const r = topCategories(data, card('top-categories', { topN: 10, categoryMode: 'all' }), DEC)
     expect(r.find(c => c.name === 'Restaurant')?.value).toBe(80)
+    expect(r.find(c => c.name === 'Travel')?.value).toBe(120)
+  })
+
+  it('always use main categories for a pie, whose slices must add up', () => {
+    const pie = { ...card('top-categories', { topN: 10, categoryMode: 'all' }), chartType: 'pie' as const }
+    expect(topCategories(data, pie, DEC).map(c => c.name)).toEqual(['Food', 'Transport'])
+  })
+
+  it('show uncategorised spending instead of dropping it', () => {
+    const r = topCategories([...data, tx('2026-12-02', 15, 'expense', [])], card('top-categories', { topN: 10 }), DEC)
+    expect(r).toContainEqual({ name: 'Uncategorised', value: 15 })
   })
 
   it('give per-day amounts per period over elapsed days', () => {
@@ -180,6 +196,9 @@ describe('category cards', () => {
     const tabs = categoryBreakdown(data, card('category-breakdown'), DEC)
     expect(tabs[0].label).toBe('Food')
     expect(tabs[0].bars).toEqual([{ name: 'Groceries', amount: 200 }, { name: 'Bistro', amount: 80 }])
+    expect(tabs.map(t => t.label)).toEqual(['Food', 'Transport'])
+    expect(categoryBreakdown(data, card('category-breakdown', { categoryMode: 'all' }), DEC).map(t => t.label))
+      .toEqual(['Food', 'Transport', 'Travel', 'Restaurant'])
   })
 })
 

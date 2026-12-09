@@ -5,7 +5,10 @@
  *
  * Conventions shared by all cards:
  * - Dates are yyyy-mm-dd, read as local days.
- * - A transaction with several categories counts fully in each of them.
+ * - A transaction's first category is its main one. Category cards count it
+ *   once, there, so their parts add up to the total; a card set to
+ *   categoryMode 'all' counts it fully in every category instead (tags view).
+ *   Budgets match any of a transaction's categories.
  * - Ranges include both their first and last day.
  */
 import {
@@ -16,6 +19,18 @@ import type { Budget, CardConfig, DashboardCard, Period, Transaction } from '@/t
 import { getDaysInRange } from '@/lib/utils'
 
 export interface Interval { start: Date; end: Date }
+
+/** Shown for transactions that have no category, so category charts still add up. */
+export const UNCATEGORISED = 'Uncategorised'
+
+/** The category a transaction is counted in by default: its first one. */
+export const mainCategory = (t: Transaction) => t.categories[0] ?? UNCATEGORISED
+
+/** The categories a transaction counts in on a category card. */
+export function countedCategories(t: Transaction, config: CardConfig): string[] {
+  if (config.categoryMode === 'all') return t.categories.length ? t.categories : [UNCATEGORISED]
+  return [mainCategory(t)]
+}
 
 /** Income counts up, expenses count down. */
 export const signed = (t: Transaction) => (t.type === 'income' ? t.amount : -t.amount)
@@ -146,8 +161,10 @@ export function netCard(transactions: Transaction[], card: DashboardCard, month:
 export function topCategories(transactions: Transaction[], card: DashboardCard, month: Date) {
   const config = { ...card.config, direction: categoryDirection(card.config) }
   const totals: Record<string, number> = {}
+  // A pie of overlapping tags doesn't add up, so a pie always uses main categories
+  const counting = card.chartType === 'pie' ? { ...config, categoryMode: 'main' as const } : config
   filterTransactions(transactions, monthInterval(month), config).forEach(t => {
-    t.categories.forEach(c => { totals[c] = (totals[c] ?? 0) + t.amount })
+    countedCategories(t, counting).forEach(c => { totals[c] = (totals[c] ?? 0) + t.amount })
   })
   return Object.entries(totals)
     .sort((a, b) => b[1] - a[1])
@@ -235,7 +252,7 @@ export function topCategoryPerPeriod(
     g.days += slice.days
     transactions
       .filter(t => t.type === type && isWithinInterval(parseISO(t.date), slice))
-      .forEach(t => t.categories.forEach(c => { g.amounts[c] = (g.amounts[c] ?? 0) + t.amount }))
+      .forEach(t => countedCategories(t, card.config).forEach(c => { g.amounts[c] = (g.amounts[c] ?? 0) + t.amount }))
     grouped.set(p.label, g)
   }
   return [...grouped].map(([label, g]) => ({
@@ -252,7 +269,7 @@ export function topCategoryPerPeriod(
 export function categoryBreakdown(transactions: Transaction[], card: DashboardCard, month: Date) {
   const relevant = filterTransactions(transactions, monthInterval(month), { direction: categoryDirection(card.config) })
   const byCategory: Record<string, Record<string, number>> = {}
-  relevant.forEach(t => t.categories.forEach(c => {
+  relevant.forEach(t => countedCategories(t, card.config).forEach(c => {
     byCategory[c] ??= {}
     byCategory[c][t.label] = (byCategory[c][t.label] ?? 0) + t.amount
   }))

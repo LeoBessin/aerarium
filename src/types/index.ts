@@ -5,6 +5,8 @@ export interface Transaction {
   label: string
   amount: number
   type: TransactionType
+  /** The first one is the main category: category charts count the transaction
+   *  there once. The others are extra tags (see mainCategory in lib/metrics). */
   categories: string[]
   date: string // ISO 8601
   /** Bank reference of an imported transaction, used to skip it on re-import. */
@@ -52,6 +54,9 @@ export interface CardConfig {
   dateRange?: { from: string; to: string }
   topN?: number
   direction?: 'income' | 'expense' | 'both'
+  /** Category cards: count each transaction once in its main category (default),
+   *  or fully in every category it has (tags overlap, totals exceed spending). */
+  categoryMode?: 'main' | 'all'
 }
 
 export interface DashboardCard {

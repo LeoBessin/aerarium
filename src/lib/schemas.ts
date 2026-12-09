@@ -109,6 +109,7 @@ export const dashboardCard = z.object({
     dateRange: z.object({ from: isoDate, to: isoDate }).optional(),
     topN: z.number().int().min(1).max(50).optional(),
     direction: z.enum(['income', 'expense', 'both']).optional(),
+    categoryMode: z.enum(['main', 'all']).optional(),
   }),
   layout: z.object({
     x: z.number().int().min(0),

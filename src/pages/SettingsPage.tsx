@@ -249,7 +249,7 @@ export default function SettingsPage() {
         {/* Budgets */}
         <section className="space-y-3">
           <h2 className="text-xs font-semibold text-text-muted uppercase tracking-wider">Monthly Budgets</h2>
-          <p className="text-xs text-text-muted">Set a monthly spending cap per category. Used in the budget-vs-actual dashboard card.</p>
+          <p className="text-xs text-text-muted">Set a monthly spending cap per category. Used in the budget-vs-actual dashboard card. A budget counts every expense tagged with its category, even when it's not the transaction's main one.</p>
 
           <div className="space-y-2">
             {sortedBudgets.map(b => (
