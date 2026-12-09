@@ -15,11 +15,23 @@ export function parse<T extends z.ZodType>(schema: T, value: unknown, res: Respo
   return undefined
 }
 
+/** An error with the status and message to answer with; thrown where returning is awkward. */
+export class HttpError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message)
+  }
+}
+
 /** Last middleware: every error becomes a JSON answer the client can show. */
 export const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
   if (err instanceof DataFileError) {
-    console.error(err.message)
+    console.error(`${err.file}: ${err.message}`)
     res.status(503).json({ error: err.message })
+    return
+  }
+  if (err instanceof HttpError) {
+    if (err.status >= 500) console.error(err.message)
+    res.status(err.status).json({ error: err.message })
     return
   }
   // Body parser errors: malformed JSON, body over the size limit

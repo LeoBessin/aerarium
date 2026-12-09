@@ -1,113 +1,186 @@
-import { Router } from 'express'
-import crypto from 'crypto'
+import { Router, type Request, type Response } from 'express'
+import {
+  clearSessionCookie, COOKIE_NAME, resolveSession, setSessionCookie,
+  type AuthContext, type ResolvedSession,
+} from '../auth.js'
+import { dummyHash, PASSWORD_MAX, verifyPassword } from '../passwords.js'
+import { formatWait } from '../rateLimit.js'
+import { PREAUTH_TTL_MS, SESSION_TTL_MS } from '../sessions.js'
+import {
+  generateRecoveryCodes, generateTotpSecret, hashRecoveryCode, isRecoveryCodeFormat, otpauthUri, verifyTotp,
+} from '../totp.js'
+import { publicUser, type User } from '../users.js'
 
-const router = Router()
+/** Wrong codes allowed in one pre-auth session before the password is asked again. */
+const MAX_CODE_FAILURES = 5
 
-const SESSION_TTL_MS = 24 * 60 * 60 * 1000 // 24h
-const COOKIE_NAME = 'aerarium_session'
+const INVALID_LOGIN = 'Invalid username or password'
 
-// In-memory session store: token → expiresAt
-export const sessions = new Map<string, number>()
+/**
+ * Signing in, in two steps:
+ *
+ * 1. POST /login with username and password. Right or wrong, unknown user or
+ *    not, it costs one scrypt hash and gets the same error, so neither the
+ *    answer nor its timing tells which usernames exist. A right password opens
+ *    a 5-minute pre-auth session for step 2 only.
+ * 2. POST /totp with a code from the authenticator app (or a recovery code).
+ *    Users with no authenticator yet set one up instead: POST /totp/setup for
+ *    a secret, then /totp/setup/confirm with a code from it. TOTP is required
+ *    for everyone; there's no way around step 2.
+ *
+ * Failures at either step count against the client IP and the username.
+ */
+export function authRouter(ctx: AuthContext): Router {
+  const router = Router()
 
-export function isValidSession(token: string | undefined): boolean {
-  if (!token) return false
-  const expiresAt = sessions.get(token)
-  if (!expiresAt) return false
-  if (Date.now() > expiresAt) {
-    sessions.delete(token)
-    return false
-  }
-  return true
-}
+  /** The key failures are counted under for a username as typed. */
+  const usernameKey = (raw: unknown) => (typeof raw === 'string' ? raw.trim().toLowerCase().slice(0, 64) : '')
 
-// ── Brute-force protection ─────────────────────────────────────────────────
-// Per client IP (req.ip, which honours X-Forwarded-For only from the proxies
-// trusted in index.ts). The first FREE_ATTEMPTS failures cost nothing; after
-// that each failure locks that IP out for twice as long as the last, from 1
-// minute up to 1 hour. A success clears the record.
-
-const FREE_ATTEMPTS = 5
-const BASE_LOCK_MS = 60_000
-const MAX_LOCK_MS = 60 * 60_000
-/** A record with no failure for this long is forgotten. */
-const FORGET_AFTER_MS = 24 * 60 * 60_000
-
-interface Attempts { failures: number; lockedUntil: number; lastFailure: number }
-export const attempts = new Map<string, Attempts>()
-
-/** No lock for failures 1–5, then 1 min after the 6th, 2 after the 7th, 4, 8… up to 1 hour. */
-export function lockDuration(failures: number): number {
-  const over = failures - FREE_ATTEMPTS - 1
-  return over < 0 ? 0 : Math.min(BASE_LOCK_MS * 2 ** over, MAX_LOCK_MS)
-}
-
-/** Compare in constant time, so response timing doesn't reveal how much of a guess was right. */
-function passwordMatches(given: unknown, expected: string): boolean {
-  if (typeof given !== 'string') return false
-  const a = crypto.createHash('sha256').update(given).digest()
-  const b = crypto.createHash('sha256').update(expected).digest()
-  return crypto.timingSafeEqual(a, b)
-}
-
-router.post('/login', (req, res) => {
-  const ip = req.ip ?? 'unknown'
-  const now = Date.now()
-  const record = attempts.get(ip)
-
-  if (record && record.lockedUntil > now) {
-    const seconds = Math.ceil((record.lockedUntil - now) / 1000)
-    res.setHeader('Retry-After', String(seconds))
-    res.status(429).json({ error: `Too many wrong passwords. Try again in ${formatWait(seconds)}.`, retryAfter: seconds })
-    return
+  /** Answer 429 and return true if the IP or the username is locked out. */
+  function lockedOut(req: Request, res: Response, username: string): boolean {
+    const wait = Math.max(ctx.ipLimiter.retryAfter(req.ip ?? 'unknown'), username ? ctx.userLimiter.retryAfter(username) : 0)
+    if (!wait) return false
+    res.setHeader('Retry-After', String(wait))
+    res.status(429).json({ error: `Too many failed attempts. Try again in ${formatWait(wait)}.`, retryAfter: wait })
+    return true
   }
 
-  const expected = process.env.AERARIUM_PASSWORD
-  if (!expected || !passwordMatches((req.body as { password?: unknown })?.password, expected)) {
-    const failures = (record?.failures ?? 0) + 1
-    const lock = lockDuration(failures)
-    attempts.set(ip, { failures, lockedUntil: now + lock, lastFailure: now })
-    if (lock) console.warn(`Login: ${failures} failed attempts from ${ip}, locked for ${lock / 1000}s`)
-    res.status(401).json({ error: 'Invalid password' })
-    return
+  function countFailure(req: Request, username: string): void {
+    const ip = req.ip ?? 'unknown'
+    const ipLock = ctx.ipLimiter.fail(ip)
+    const userLock = username ? ctx.userLimiter.fail(username) : 0
+    if (ipLock) console.warn(`Sign-in: repeated failures from ${ip}, locked for ${ipLock / 1000}s`)
+    if (userLock) console.warn(`Sign-in: repeated failures for username "${username}", locked for ${userLock / 1000}s`)
   }
 
-  attempts.delete(ip)
-  const token = crypto.randomBytes(32).toString('hex')
-  sessions.set(token, now + SESSION_TTL_MS)
-  res.cookie(COOKIE_NAME, token, {
-    httpOnly: true,
-    sameSite: 'strict',
-    // Secure whenever the page was served over HTTPS (directly, or through a
-    // trusted proxy's X-Forwarded-Proto), so the cookie never travels in clear
-    // text there, while plain-HTTP local use (http://localhost:3001) still works.
-    secure: req.secure,
-    maxAge: SESSION_TTL_MS,
+  /** Replace the pre-auth session with a full one. */
+  function completeSignIn(req: Request, res: Response, session: ResolvedSession, user: User): void {
+    ctx.sessions.deleteById(session.id)
+    const token = ctx.sessions.create(user, 'full', SESSION_TTL_MS)
+    setSessionCookie(req, res, token, SESSION_TTL_MS)
+    ctx.ipLimiter.clear(req.ip ?? 'unknown')
+    ctx.userLimiter.clear(user.username)
+  }
+
+  /** A wrong code: counted, and after too many the pre-auth session ends. */
+  function wrongCode(req: Request, res: Response, session: ResolvedSession): void {
+    countFailure(req, session.user.username)
+    const failures = (session.record.failures ?? 0) + 1
+    if (failures >= MAX_CODE_FAILURES) {
+      ctx.sessions.deleteById(session.id)
+      clearSessionCookie(req, res)
+      res.status(401).json({ error: 'Too many wrong codes. Sign in again.', restart: true })
+      return
+    }
+    ctx.sessions.update(session.id, r => { r.failures = failures })
+    res.status(401).json({ error: 'Invalid code' })
+  }
+
+  const expired = (res: Response) =>
+    res.status(401).json({ error: 'Your sign-in has expired. Enter your password again.', restart: true })
+
+  router.post('/login', async (req, res, next) => {
+    try {
+      const body = (req.body ?? {}) as { username?: unknown; password?: unknown }
+      const key = usernameKey(body.username)
+      if (lockedOut(req, res, key)) return
+
+      const password = typeof body.password === 'string' && body.password.length <= PASSWORD_MAX ? body.password : null
+      const user = ctx.registry.findByUsername(body.username)
+      // Always one hash, against a dummy when there's no such user
+      const matches = await verifyPassword(password ?? '', user?.passwordHash ?? await dummyHash())
+      if (!user || user.disabled || password === null || !matches) {
+        countFailure(req, key)
+        res.status(401).json({ error: INVALID_LOGIN })
+        return
+      }
+
+      // A session already open in this browser is replaced
+      const previous = ctx.sessions.get(req.cookies?.[COOKIE_NAME])
+      if (previous) ctx.sessions.deleteById(previous.id)
+
+      const stage = user.totp ? 'totp' : 'totp-setup'
+      const token = ctx.sessions.create(user, stage, PREAUTH_TTL_MS)
+      setSessionCookie(req, res, token, PREAUTH_TTL_MS)
+      res.json({ stage })
+    } catch (e) {
+      next(e)
+    }
   })
-  res.json({ ok: true })
-})
 
-router.post('/logout', (req, res) => {
-  const token = req.cookies?.[COOKIE_NAME]
-  if (token) sessions.delete(token)
-  res.clearCookie(COOKIE_NAME, { httpOnly: true, sameSite: 'strict', secure: req.secure })
-  res.json({ ok: true })
-})
+  /** Second step: a code from the authenticator, or a recovery code. */
+  router.post('/totp', (req, res) => {
+    const session = resolveSession(ctx, req, ['totp'])
+    if (!session) return expired(res)
+    if (lockedOut(req, res, session.user.username)) return
+    const totp = session.user.totp
+    if (!totp) return expired(res)
 
-function formatWait(seconds: number): string {
-  if (seconds < 90) return `${seconds} seconds`
-  return `${Math.ceil(seconds / 60)} minutes`
+    const code = typeof (req.body as { code?: unknown })?.code === 'string' ? (req.body as { code: string }).code : ''
+    // Checked and saved without awaiting anything in between, so two requests
+    // can't both use the same code
+    if (isRecoveryCodeFormat(code)) {
+      const idx = totp.recoveryCodes.indexOf(hashRecoveryCode(code))
+      if (idx === -1) return wrongCode(req, res, session)
+      const user = ctx.registry.update(session.user.id, u => { u.totp!.recoveryCodes.splice(idx, 1) })
+      console.warn(`Sign-in: ${user.username} used a recovery code (${user.totp!.recoveryCodes.length} left)`)
+      completeSignIn(req, res, session, user)
+      return res.json({ user: publicUser(user), usedRecoveryCode: true })
+    }
+
+    const step = verifyTotp(totp.secret, code, totp.lastStep)
+    if (step === null) return wrongCode(req, res, session)
+    const user = ctx.registry.update(session.user.id, u => { u.totp!.lastStep = step })
+    completeSignIn(req, res, session, user)
+    res.json({ user: publicUser(user) })
+  })
+
+  /** First sign-in: a new secret for the authenticator app. Calling again replaces it. */
+  router.post('/totp/setup', (req, res) => {
+    const session = resolveSession(ctx, req, ['totp-setup'])
+    if (!session) return expired(res)
+    const secret = generateTotpSecret()
+    ctx.sessions.update(session.id, r => { r.pendingSecret = secret })
+    res.json({ secret, uri: otpauthUri(secret, session.user.username) })
+  })
+
+  /** First sign-in: a code from the new secret turns TOTP on and completes the sign-in. */
+  router.post('/totp/setup/confirm', (req, res) => {
+    const session = resolveSession(ctx, req, ['totp-setup'])
+    if (!session) return expired(res)
+    if (lockedOut(req, res, session.user.username)) return
+    const secret = session.record.pendingSecret
+    if (!secret) return res.status(400).json({ error: 'Start the setup first.' })
+    const step = verifyTotp(secret, (req.body as { code?: unknown })?.code, undefined)
+    if (step === null) return wrongCode(req, res, session)
+
+    const recoveryCodes = generateRecoveryCodes()
+    const user = ctx.registry.update(session.user.id, u => {
+      u.totp = {
+        secret,
+        enabledAt: new Date().toISOString(),
+        lastStep: step,
+        recoveryCodes: recoveryCodes.map(hashRecoveryCode),
+      }
+    })
+    console.log(`Sign-in: ${user.username} set up two-factor authentication`)
+    completeSignIn(req, res, session, user)
+    res.json({ user: publicUser(user), recoveryCodes })
+  })
+
+  /** Who this browser is signed in as, and how far: any stage, so the app knows which screen to show. */
+  router.get('/me', (req, res) => {
+    const session = resolveSession(ctx, req, ['full', 'totp', 'totp-setup'])
+    if (!session) return res.status(401).json({ error: 'Unauthorized' })
+    res.json({ stage: session.record.stage, user: publicUser(session.user) })
+  })
+
+  router.post('/logout', (req, res) => {
+    const session = ctx.sessions.get(req.cookies?.[COOKIE_NAME])
+    if (session) ctx.sessions.deleteById(session.id)
+    clearSessionCookie(req, res)
+    res.json({ ok: true })
+  })
+
+  return router
 }
-
-/** Drop expired sessions and stale attempt records once an hour. */
-export function startSweeper(): NodeJS.Timeout {
-  const timer = setInterval(() => {
-    const now = Date.now()
-    for (const [token, expiresAt] of sessions) if (expiresAt < now) sessions.delete(token)
-    for (const [ip, a] of attempts) if (a.lockedUntil < now && now - a.lastFailure > FORGET_AFTER_MS) attempts.delete(ip)
-  }, 60 * 60_000)
-  timer.unref() // never keeps the process alive on its own
-  return timer
-}
-
-export { COOKIE_NAME }
-export default router

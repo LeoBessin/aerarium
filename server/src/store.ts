@@ -1,7 +1,9 @@
 import fs from 'fs'
 import path from 'path'
 import type { AerariumData } from '../../src/types/index.js'
-import { BACKUP_DIR, DATA_FILE } from './paths.js'
+
+/** A user's data file inside their folder (see paths.ts userDir). */
+export const DATA_FILE_NAME = 'aerarium.json'
 
 /** A fresh object each call: callers mutate what readData returns, so a shared
  *  default would leak those mutations into every later fallback. */
@@ -26,9 +28,10 @@ function defaultData(): AerariumData {
  * current file) is the way out.
  */
 export class DataFileError extends Error {
-  constructor(reason: string) {
+  /** For the server log only: the user sees the message, not where their file is. */
+  constructor(reason: string, readonly file: string) {
     super(
-      `The data file ${DATA_FILE} can't be read (${reason}). Nothing was changed. ` +
+      `Your data file can't be read (${reason}). Nothing was changed. ` +
       'Restore a backup from Settings, or fix the file by hand.',
     )
   }
@@ -38,29 +41,29 @@ const LIST_KEYS = [
   'transactions', 'periods', 'budgets', 'dashboard', 'importRules', 'recurring', 'accounts', 'transfers',
 ] as const
 
-export function readData(): AerariumData {
+function readDataFile(file: string): AerariumData {
   let raw: string
   try {
-    raw = fs.readFileSync(DATA_FILE, 'utf-8')
+    raw = fs.readFileSync(file, 'utf-8')
   } catch (e) {
     // Only a missing file means "first run"; anything else (permissions, I/O) is an error
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return defaultData()
-    throw new DataFileError((e as Error).message)
+    throw new DataFileError((e as Error).message, file)
   }
 
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
   } catch (e) {
-    throw new DataFileError(`not valid JSON: ${(e as Error).message}`)
+    throw new DataFileError(`not valid JSON: ${(e as Error).message}`, file)
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new DataFileError('not a JSON object')
-  const file = parsed as Record<string, unknown>
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new DataFileError('not a JSON object', file)
+  const obj = parsed as Record<string, unknown>
   for (const key of LIST_KEYS) {
-    if (key in file && !Array.isArray(file[key])) throw new DataFileError(`"${key}" is not a list`)
+    if (key in obj && !Array.isArray(obj[key])) throw new DataFileError(`"${key}" is not a list`, file)
   }
 
-  const data: AerariumData = { ...defaultData(), ...(file as Partial<AerariumData>) }
+  const data: AerariumData = { ...defaultData(), ...(obj as Partial<AerariumData>) }
   // Migrate legacy card types
   data.dashboard = data.dashboard.map(card => ({
     ...card,
@@ -82,9 +85,9 @@ export function readData(): AerariumData {
  * within one folder is atomic). A crash or full disk at any point leaves either
  * the old file or the new one, never a truncated mix.
  */
-function writeFileAtomic(file: string, contents: string): void {
+export function writeFileAtomic(file: string, contents: string): void {
   const dir = path.dirname(file)
-  fs.mkdirSync(dir, { recursive: true })
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
   const tmp = path.join(dir, `.${path.basename(file)}.${process.pid}.tmp`)
   try {
     const fd = fs.openSync(tmp, 'w', 0o600)
@@ -106,11 +109,6 @@ function writeFileAtomic(file: string, contents: string): void {
   } catch { /* Windows */ }
 }
 
-export function writeData(data: AerariumData): void {
-  dailyBackup()
-  writeFileAtomic(DATA_FILE, JSON.stringify(data, null, 2))
-}
-
 // ── Backups ────────────────────────────────────────────────────────────────
 
 const KEEP_DAILY = 30
@@ -119,7 +117,7 @@ const DAILY = /^aerarium-(\d{4}-\d{2}-\d{2})\.json$/
 const PRE_RESTORE = /^aerarium-pre-restore-[\dTZ-]+\.json$/
 
 /** Backup file names are generated here and checked against these patterns
- *  before use, so a name from a request can't point outside BACKUP_DIR. */
+ *  before use, so a name from a request can't point outside the backups folder. */
 export function isBackupName(name: string): boolean {
   return DAILY.test(name) || PRE_RESTORE.test(name)
 }
@@ -129,42 +127,6 @@ export function localDay(d = new Date()): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 
-/** Copy the current file to backups/, then drop the oldest beyond `keep` of that kind. */
-function snapshot(name: string, pattern: RegExp, keep: number): void {
-  if (!fs.existsSync(DATA_FILE)) return
-  fs.mkdirSync(BACKUP_DIR, { recursive: true })
-  writeFileAtomic(path.join(BACKUP_DIR, name), fs.readFileSync(DATA_FILE, 'utf-8'))
-  fs.readdirSync(BACKUP_DIR)
-    .filter(f => pattern.test(f))
-    .sort()
-    .slice(0, -keep)
-    .forEach(f => fs.rmSync(path.join(BACKUP_DIR, f), { force: true }))
-}
-
-/**
- * Before the first write of each day, keep a copy of the file as it was: one
- * backup per day you change something, the last 30 kept. No timer needed, and
- * nothing is copied on days nothing changes.
- */
-function dailyBackup(): void {
-  const name = `aerarium-${localDay()}.json`
-  if (fs.existsSync(path.join(BACKUP_DIR, name))) return
-  try {
-    snapshot(name, DAILY, KEEP_DAILY)
-  } catch (e) {
-    // A failed backup must not block saving, but it shouldn't pass silently
-    console.error('Daily backup failed:', (e as Error).message)
-  }
-}
-
-/** A copy taken right before a restore replaces everything. Returns its name. */
-export function preRestoreBackup(): string | null {
-  if (!fs.existsSync(DATA_FILE)) return null
-  const name = `aerarium-pre-restore-${new Date().toISOString().replace(/[:.]/g, '-')}.json`
-  snapshot(name, PRE_RESTORE, KEEP_PRE_RESTORE)
-  return name
-}
-
 export interface BackupInfo {
   name: string
   kind: 'daily' | 'pre-restore'
@@ -172,32 +134,96 @@ export interface BackupInfo {
   modifiedAt: string
 }
 
-export function listBackups(): BackupInfo[] {
-  if (!fs.existsSync(BACKUP_DIR)) return []
-  return fs.readdirSync(BACKUP_DIR)
-    .filter(isBackupName)
-    .map(name => {
-      const stat = fs.statSync(path.join(BACKUP_DIR, name))
-      return {
-        name,
-        kind: DAILY.test(name) ? 'daily' as const : 'pre-restore' as const,
-        size: stat.size,
-        modifiedAt: stat.mtime.toISOString(),
-      }
-    })
-    .sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt))
+/**
+ * One user's data: their aerarium.json and backups/ folder, both inside `dir`.
+ * Routes never build one themselves: the session middleware (auth.ts) makes it
+ * from the signed-in user's id, so a request can only reach that user's files.
+ */
+export interface DataStore {
+  read(): AerariumData
+  /** Save, keeping a copy of the file as it was before the first change of the day. */
+  write(data: AerariumData): void
+  /** Replace everything with already-validated data, keeping a copy of what it replaces. */
+  replace(data: AerariumData): { backup: string | null }
+  listBackups(): BackupInfo[]
+  /** Raw contents of a backup, or null if there's no such backup. */
+  readBackup(name: string): string | null
 }
 
-/** Raw contents of a backup, or null if there's no such backup. */
-export function readBackup(name: string): string | null {
-  if (!isBackupName(name)) return null
-  const file = path.join(BACKUP_DIR, name)
-  return fs.existsSync(file) ? fs.readFileSync(file, 'utf-8') : null
-}
+export function createStore(dir: string): DataStore {
+  const file = path.join(dir, DATA_FILE_NAME)
+  const backupDir = path.join(dir, 'backups')
 
-/** Replace the data file with already-validated data, keeping a copy of what it replaces. */
-export function replaceData(data: AerariumData): { backup: string | null } {
-  const backup = preRestoreBackup()
-  writeFileAtomic(DATA_FILE, JSON.stringify(data, null, 2))
-  return { backup }
+  /** Copy the current file to backups/, then drop the oldest beyond `keep` of that kind. */
+  function snapshot(name: string, pattern: RegExp, keep: number): void {
+    if (!fs.existsSync(file)) return
+    fs.mkdirSync(backupDir, { recursive: true, mode: 0o700 })
+    writeFileAtomic(path.join(backupDir, name), fs.readFileSync(file, 'utf-8'))
+    fs.readdirSync(backupDir)
+      .filter(f => pattern.test(f))
+      .sort()
+      .slice(0, -keep)
+      .forEach(f => fs.rmSync(path.join(backupDir, f), { force: true }))
+  }
+
+  /**
+   * Before the first write of each day, keep a copy of the file as it was: one
+   * backup per day you change something, the last 30 kept. No timer needed, and
+   * nothing is copied on days nothing changes.
+   */
+  function dailyBackup(): void {
+    const name = `aerarium-${localDay()}.json`
+    if (fs.existsSync(path.join(backupDir, name))) return
+    try {
+      snapshot(name, DAILY, KEEP_DAILY)
+    } catch (e) {
+      // A failed backup must not block saving, but it shouldn't pass silently
+      console.error('Daily backup failed:', (e as Error).message)
+    }
+  }
+
+  /** A copy taken right before a restore replaces everything. Returns its name. */
+  function preRestoreBackup(): string | null {
+    if (!fs.existsSync(file)) return null
+    const name = `aerarium-pre-restore-${new Date().toISOString().replace(/[:.]/g, '-')}.json`
+    snapshot(name, PRE_RESTORE, KEEP_PRE_RESTORE)
+    return name
+  }
+
+  return {
+    read: () => readDataFile(file),
+
+    write(data) {
+      dailyBackup()
+      writeFileAtomic(file, JSON.stringify(data, null, 2))
+    },
+
+    replace(data) {
+      const backup = preRestoreBackup()
+      writeFileAtomic(file, JSON.stringify(data, null, 2))
+      return { backup }
+    },
+
+    listBackups() {
+      if (!fs.existsSync(backupDir)) return []
+      return fs.readdirSync(backupDir)
+        .filter(isBackupName)
+        .map(name => {
+          const stat = fs.statSync(path.join(backupDir, name))
+          return {
+            name,
+            kind: DAILY.test(name) ? 'daily' as const : 'pre-restore' as const,
+            size: stat.size,
+            modifiedAt: stat.mtime.toISOString(),
+          }
+        })
+        .sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt))
+    },
+
+    readBackup(name) {
+      if (!isBackupName(name)) return null
+      const backup = path.join(backupDir, name)
+      return fs.existsSync(backup) ? fs.readFileSync(backup, 'utf-8') : null
+    },
+  }
 }

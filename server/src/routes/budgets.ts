@@ -1,5 +1,5 @@
 import { Router } from 'express'
-import { readData, writeData } from '../store.js'
+import { userStore } from '../auth.js'
 import { v4 as uuid } from 'uuid'
 import { budgetInput } from '../../../src/lib/schemas.js'
 import { parse } from '../validate.js'
@@ -15,23 +15,23 @@ const sameScope = (a: Omit<Budget, 'id'>, b: Omit<Budget, 'id'>) =>
 const conflict = (b: Omit<Budget, 'id'>) =>
   `There is already a ${b.periodLabel ? `“${b.periodLabel}”` : 'monthly'} budget for ${b.category}`
 
-router.get('/', (_req, res) => {
-  res.json(readData().budgets)
+router.get('/', (req, res) => {
+  res.json(userStore(req).read().budgets)
 })
 
 router.post('/', (req, res) => {
   const input = parse(budgetInput, req.body, res)
   if (!input) return
-  const data = readData()
+  const data = userStore(req).read()
   if (data.budgets.some(b => sameScope(b, input))) return res.status(409).json({ error: conflict(input) })
   const budget = { ...input, id: uuid() }
   data.budgets.push(budget)
-  writeData(data)
+  userStore(req).write(data)
   res.status(201).json(budget)
 })
 
 router.put('/:id', (req, res) => {
-  const data = readData()
+  const data = userStore(req).read()
   const idx = data.budgets.findIndex(b => b.id === req.params.id)
   if (idx === -1) return res.status(404).json({ error: 'Not found' })
   const { id: _ignored, ...current } = data.budgets[idx]
@@ -41,16 +41,16 @@ router.put('/:id', (req, res) => {
     return res.status(409).json({ error: conflict(input) })
   }
   data.budgets[idx] = { ...input, id: req.params.id }
-  writeData(data)
+  userStore(req).write(data)
   res.json(data.budgets[idx])
 })
 
 router.delete('/:id', (req, res) => {
-  const data = readData()
+  const data = userStore(req).read()
   const before = data.budgets.length
   data.budgets = data.budgets.filter(b => b.id !== req.params.id)
   if (data.budgets.length === before) return res.status(404).json({ error: 'Not found' })
-  writeData(data)
+  userStore(req).write(data)
   res.json({ deleted: 1 })
 })
 

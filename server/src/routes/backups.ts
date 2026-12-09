@@ -1,5 +1,5 @@
 import { Router } from 'express'
-import { listBackups, readBackup, replaceData } from '../store.js'
+import { userStore } from '../auth.js'
 import { aerariumData, describeIssues } from '../../../src/lib/schemas.js'
 
 /**
@@ -8,12 +8,12 @@ import { aerariumData, describeIssues } from '../../../src/lib/schemas.js'
  */
 const router = Router()
 
-router.get('/', (_req, res) => {
-  res.json(listBackups())
+router.get('/', (req, res) => {
+  res.json(userStore(req).listBackups())
 })
 
 router.get('/:name', (req, res) => {
-  const raw = readBackup(req.params.name)
+  const raw = userStore(req).readBackup(req.params.name)
   if (raw === null) return res.status(404).json({ error: 'No such backup' })
   res.setHeader('Content-Type', 'application/json')
   res.setHeader('Content-Disposition', `attachment; filename="${req.params.name}"`)
@@ -21,7 +21,7 @@ router.get('/:name', (req, res) => {
 })
 
 router.post('/:name/restore', (req, res) => {
-  const raw = readBackup(req.params.name)
+  const raw = userStore(req).readBackup(req.params.name)
   if (raw === null) return res.status(404).json({ error: 'No such backup' })
   let json: unknown
   try {
@@ -33,7 +33,7 @@ router.post('/:name/restore', (req, res) => {
   if (!result.success) {
     return res.status(422).json({ error: `This backup can't be restored: ${describeIssues(result.error)}` })
   }
-  const { backup } = replaceData(result.data)
+  const { backup } = userStore(req).replace(result.data)
   res.json({ ok: true, backup })
 })
 
