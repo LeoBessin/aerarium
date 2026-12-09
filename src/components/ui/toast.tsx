@@ -54,4 +54,19 @@ const ToastClose = React.forwardRef<
 ))
 ToastClose.displayName = ToastPrimitive.Close.displayName
 
-export { ToastProvider, ToastViewport, Toast, ToastTitle, ToastClose }
+const ToastAction = React.forwardRef<
+  React.ElementRef<typeof ToastPrimitive.Action>,
+  React.ComponentPropsWithoutRef<typeof ToastPrimitive.Action>
+>(({ className, ...props }, ref) => (
+  <ToastPrimitive.Action
+    ref={ref}
+    className={cn(
+      'shrink-0 rounded px-2 py-0.5 text-xs font-medium text-accent hover:bg-accent/10 focus:outline-none focus:ring-1 focus:ring-accent',
+      className
+    )}
+    {...props}
+  />
+))
+ToastAction.displayName = ToastPrimitive.Action.displayName
+
+export { ToastProvider, ToastViewport, Toast, ToastTitle, ToastClose, ToastAction }

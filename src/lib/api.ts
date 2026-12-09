@@ -12,15 +12,32 @@ const BASE = '/api'
 
 export class AuthError extends Error {}
 
-async function req<T>(path: string, options?: RequestInit): Promise<T> {
+/** Fired when the server rejects the session (expired, or the server restarted
+ *  and lost its in-memory sessions). App listens for it and shows the lock screen. */
+export const LOCKED_EVENT = 'aerarium:locked'
+
+async function send(path: string, options?: RequestInit): Promise<Response> {
   const res = await fetch(`${BASE}${path}`, {
     headers: { 'Content-Type': 'application/json' },
     credentials: 'include',
     ...options,
   })
-  if (res.status === 401) throw new AuthError('Unauthorized')
-  if (!res.ok) throw new Error(`API error ${res.status}: ${await res.text()}`)
-  return res.json() as Promise<T>
+  if (res.status === 401) {
+    // A wrong password on the lock screen is a 401 too, but not a lost session
+    if (path !== '/auth/login') window.dispatchEvent(new Event(LOCKED_EVENT))
+    throw new AuthError('Unauthorized')
+  }
+  if (!res.ok) {
+    const body = await res.text()
+    let message = body
+    try { message = (JSON.parse(body) as { error?: string }).error ?? body } catch { /* plain text */ }
+    throw new Error(message ? `${message} (${res.status})` : `Server error ${res.status}`)
+  }
+  return res
+}
+
+async function req<T>(path: string, options?: RequestInit): Promise<T> {
+  return (await send(path, options)).json() as Promise<T>
 }
 
 // Transactions
@@ -79,7 +96,9 @@ export const api = {
     get: () => req<Settings>('/settings'),
     update: (s: Partial<Settings>) =>
       req<Settings>('/settings', { method: 'PUT', body: JSON.stringify(s) }),
-    export: () => fetch('/api/settings/export', { credentials: 'include' }).then(r => r.blob()),
+    // Through send(), so an expired session locks the app instead of downloading
+    // the 401 error body as aerarium.json
+    export: async () => (await send('/settings/export')).blob(),
     import: (data: AerariumData) =>
       req<{ ok: boolean }>('/settings/import', { method: 'POST', body: JSON.stringify(data) }),
   },

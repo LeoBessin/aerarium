@@ -237,7 +237,7 @@ export function CalendarView() {
           setModalOpen(false)
         }}
         onDelete={editingPeriod ? async () => {
-          await remove(editingPeriod.id)
+          remove(editingPeriod) // undoable from the toast
           setModalOpen(false)
         } : undefined}
       />

@@ -8,7 +8,10 @@ import type { DashboardCard, Transaction, Budget, Period } from '@/types'
 import { formatCurrency, categoryColor, getDaysInRange } from '@/lib/utils'
 import { useTheme } from '@/hooks/useTheme'
 import { chartColors, type ChartColors } from '@/lib/theme'
-import { parseISO, isWithinInterval, format, startOfMonth, endOfMonth, subMonths, eachDayOfInterval } from 'date-fns'
+import {
+  parseISO, isWithinInterval, format, startOfMonth, endOfMonth, subMonths, eachDayOfInterval,
+  addDays, endOfDay, getDaysInMonth, isSameMonth,
+} from 'date-fns'
 
 export interface CardProps {
   card: DashboardCard
@@ -39,13 +42,22 @@ function TooltipContent({ active, payload, label, currency }: {
   )
 }
 
-function filterToMonth(transactions: Transaction[], month: Date, card: DashboardCard, periods: Period[]) {
-  const mStart = startOfMonth(month)
-  const mEnd = endOfMonth(month)
+interface Interval { start: Date; end: Date }
 
-  let list = transactions.filter(t =>
-    isWithinInterval(parseISO(t.date), { start: mStart, end: mEnd })
-  )
+/** Income counts up, expenses count down. */
+const signed = (t: Transaction) => (t.type === 'income' ? t.amount : -t.amount)
+
+/**
+ * Category cards rank amounts of one kind: adding income and expenses together
+ * would put a salary next to groceries as if they were the same thing. Cards
+ * saved with 'both' before that option was removed read as expenses.
+ */
+function categoryDirection(card: DashboardCard): 'income' | 'expense' {
+  return card.config.direction === 'income' ? 'income' : 'expense'
+}
+
+function filterToInterval(transactions: Transaction[], interval: Interval, card: DashboardCard) {
+  let list = transactions.filter(t => isWithinInterval(parseISO(t.date), interval))
 
   if (card.config.direction && card.config.direction !== 'both') {
     list = list.filter(t => t.type === card.config.direction)
@@ -55,33 +67,73 @@ function filterToMonth(transactions: Transaction[], month: Date, card: Dashboard
     list = list.filter(t => t.categories.some(c => card.config.categories!.includes(c)))
   }
 
-  if (card.config.periodId) {
-    const p = periods.find(x => x.id === card.config.periodId)
-    if (p) {
-      list = list.filter(t =>
-        isWithinInterval(parseISO(t.date), { start: parseISO(p.startDate), end: parseISO(p.endDate) })
-      )
+  return list
+}
+
+function filterToMonth(transactions: Transaction[], month: Date, card: DashboardCard) {
+  return filterToInterval(transactions, { start: startOfMonth(month), end: endOfMonth(month) }, card)
+}
+
+/**
+ * What a month-over-month trend compares. For a past month: the whole month
+ * against the whole month before. For the current month, which is only partly
+ * over: the 1st to today against the 1st to the same day of the previous
+ * month (capped at that month's length), so the 9th of December is compared
+ * with 1–9 November rather than all of November.
+ */
+function trendWindows(month: Date) {
+  const today = new Date()
+  const start = startOfMonth(month)
+  const prevStart = startOfMonth(subMonths(month, 1))
+  const prevLabel = format(prevStart, 'MMM')
+  if (!isSameMonth(month, today)) {
+    return {
+      current: { start, end: endOfMonth(month) },
+      previous: { start: prevStart, end: endOfMonth(prevStart) },
+      label: prevLabel,
     }
   }
+  const day = Math.min(today.getDate(), getDaysInMonth(prevStart))
+  return {
+    current: { start, end: endOfDay(today) },
+    previous: { start: prevStart, end: endOfDay(addDays(prevStart, day - 1)) },
+    label: day === 1 ? `${prevLabel} 1` : `${prevLabel} 1–${day}`,
+  }
+}
 
-  return list
+/**
+ * The part of a period that falls in the viewed month and has already happened,
+ * with its length in days (both ends included). Null when none of it has: a
+ * period later this month must not divide its spend by days still to come.
+ */
+function elapsedSlice(p: Period, mStart: Date, mEnd: Date): (Interval & { days: number }) | null {
+  const pStart = parseISO(p.startDate)
+  const pEnd = endOfDay(parseISO(p.endDate))
+  const now = new Date()
+  const start = pStart < mStart ? mStart : pStart
+  const end = [pEnd, mEnd, endOfDay(now)].reduce((a, b) => (b < a ? b : a))
+  if (start > end) return null
+  const days = getDaysInRange(format(start, 'yyyy-MM-dd'), format(end, 'yyyy-MM-dd'))
+  return { start, end, days }
 }
 
 // ── Total Card ────────────────────────────────────────────────────────────────
 export function TotalCard({ card, transactions, currency, month }: CardProps) {
   const direction = card.config.direction ?? 'expense'
+  // 'both' is no longer offered by the builder; older cards that use it show the
+  // net (income minus expenses), not the two added together.
+  const sum = (list: Transaction[]) =>
+    list.reduce((s, t) => s + (direction === 'both' ? signed(t) : t.amount), 0)
 
-  const filtered = filterToMonth(transactions, month, card, [])
-  const total = filtered
-    .filter(t => direction === 'both' || t.type === direction)
-    .reduce((s, t) => s + t.amount, 0)
+  const total = sum(filterToMonth(transactions, month, card))
 
-  // Compare with previous month
-  const prevFiltered = filterToMonth(transactions, subMonths(month, 1), card, [])
-  const prevTotal = prevFiltered
-    .filter(t => direction === 'both' || t.type === direction)
-    .reduce((s, t) => s + t.amount, 0)
-  const trend = prevTotal > 0 ? ((total - prevTotal) / prevTotal) * 100 : 0
+  const windows = trendWindows(month)
+  const current = sum(filterToInterval(transactions, windows.current, card))
+  const previous = sum(filterToInterval(transactions, windows.previous, card))
+  const showTrend = direction !== 'both' && previous > 0
+  const trend = showTrend ? ((current - previous) / previous) * 100 : 0
+  // More income is good news; more spending is not
+  const good = direction === 'income' ? trend > 0 : trend < 0
 
   return (
     <div className="flex flex-col h-full justify-between p-1">
@@ -90,13 +142,13 @@ export function TotalCard({ card, transactions, currency, month }: CardProps) {
           {formatCurrency(total, currency)}
         </p>
         <p className="text-xs text-text-muted mt-1 capitalize">
-          Total {direction === 'both' ? 'flow' : direction}
+          {direction === 'both' ? 'Net flow' : `Total ${direction}`}
         </p>
       </div>
-      {prevTotal > 0 && (
-        <div className={`flex items-center gap-1 text-xs font-medium ${trend > 0 ? 'text-expense' : 'text-income'}`}>
+      {showTrend && trend !== 0 && (
+        <div className={`flex items-center gap-1 text-xs font-medium ${good ? 'text-income' : 'text-expense'}`}>
           {trend > 0 ? <TrendingUp className="h-3.5 w-3.5" /> : <TrendingDown className="h-3.5 w-3.5" />}
-          {Math.abs(trend).toFixed(1)}% vs {format(subMonths(month, 1), 'MMM')}
+          {Math.abs(trend).toFixed(1)}% vs {windows.label}
         </div>
       )}
     </div>
@@ -106,16 +158,19 @@ export function TotalCard({ card, transactions, currency, month }: CardProps) {
 // ── Net Balance Card ──────────────────────────────────────────────────────────
 // Income minus expenses for the month, compared with the previous month
 export function NetCard({ card, transactions, currency, month }: CardProps) {
-  function totals(m: Date) {
-    const list = filterToMonth(transactions, m, { ...card, config: { ...card.config, direction: 'both' } }, [])
+  const bothWays = { ...card, config: { ...card.config, direction: 'both' as const } }
+  function totals(interval: Interval) {
+    const list = filterToInterval(transactions, interval, bothWays)
     let income = 0, expense = 0
     list.forEach(t => { if (t.type === 'income') income += t.amount; else expense += t.amount })
     return { income, expense, net: income - expense, count: list.length }
   }
 
-  const cur = totals(month)
-  const prev = totals(subMonths(month, 1))
-  const delta = cur.net - prev.net
+  const cur = totals({ start: startOfMonth(month), end: endOfMonth(month) })
+  const windows = trendWindows(month)
+  const curToDate = totals(windows.current)
+  const prev = totals(windows.previous)
+  const delta = curToDate.net - prev.net
   const positive = cur.net >= 0
 
   return (
@@ -138,7 +193,7 @@ export function NetCard({ card, transactions, currency, month }: CardProps) {
         {prev.count > 0 && delta !== 0 && (
           <div className={`flex items-center gap-1 text-xs font-medium ${delta > 0 ? 'text-income' : 'text-expense'}`}>
             {delta > 0 ? <TrendingUp className="h-3.5 w-3.5" /> : <TrendingDown className="h-3.5 w-3.5" />}
-            {delta > 0 ? '+' : '−'}{formatCurrency(Math.abs(delta), currency)} vs {format(subMonths(month, 1), 'MMM')}
+            {delta > 0 ? '+' : '−'}{formatCurrency(Math.abs(delta), currency)} vs {windows.label}
           </div>
         )}
       </div>
@@ -150,7 +205,9 @@ export function NetCard({ card, transactions, currency, month }: CardProps) {
 export function TopCategoriesCard({ card, transactions, currency, month }: CardProps) {
   const { resolved: theme } = useTheme()
   const c = chartColors(theme)
-  const filtered = filterToMonth(transactions, month, card, [])
+  const filtered = filterToMonth(
+    transactions, month, { ...card, config: { ...card.config, direction: categoryDirection(card) } },
+  )
   const topN = card.config.topN ?? 5
 
   const data = useMemo(() => {
@@ -217,26 +274,26 @@ export function DailyBreakdownCard({ card, transactions, currency, month }: Card
     // Sum per day (income positive, expense negative)
     const byDay: Record<string, number> = {}
     list.forEach(t => {
-      const signed = t.type === 'income' ? t.amount : -t.amount
-      byDay[t.date] = (byDay[t.date] ?? 0) + signed
+      byDay[t.date] = (byDay[t.date] ?? 0) + signed(t)
     })
 
     // Build cumulative series
     let running = 0
     const days = eachDayOfInterval({ start: mStart, end: mEnd })
-    return days.map(day => {
+    const series = days.map(day => {
       const iso = format(day, 'yyyy-MM-dd')
       running += byDay[iso] ?? 0
       return { label: format(day, 'd'), value: running }
     })
+    return { series, count: list.length }
   }, [transactions, card.config.direction, card.config.categories, mStart, mEnd])
 
-  const hasData = data.some(d => d.value > 0)
-  if (!hasData) return <div className="flex items-center justify-center h-full text-text-muted text-sm">No data this month</div>
+  // A running balance that stays negative (spending before payday) is still data
+  if (!data.count) return <div className="flex items-center justify-center h-full text-text-muted text-sm">No data this month</div>
 
   return (
     <ResponsiveContainer width="100%" height="100%">
-      <AreaChart data={data} margin={{ left: 8, right: 4, top: 4, bottom: 4 }}>
+      <AreaChart data={data.series} margin={{ left: 8, right: 4, top: 4, bottom: 4 }}>
         <defs>
           <linearGradient id="dailyGradient" x1="0" y1="0" x2="0" y2="1">
             <stop offset="5%" stopColor={c.accent} stopOpacity={0.15} />
@@ -268,29 +325,24 @@ export function AvgDailyPerPeriodCard({ card, transactions, periods, currency, m
   const mStart = startOfMonth(month)
   const mEnd = endOfMonth(month)
 
+  const periodId = card.config.periodId
+  const pinned = periodId ? periods.find(p => p.id === periodId) : undefined
+
   const data = useMemo(() => {
-    // Only consider periods overlapping with the selected month
-    const overlapping = periods.filter(p => {
-      const pStart = parseISO(p.startDate)
-      const pEnd = parseISO(p.endDate)
-      return pStart <= mEnd && pEnd >= mStart
-    })
+    // A card set to one period shows only that one; otherwise every period
+    const candidates = periodId ? periods.filter(p => p.id === periodId) : periods
 
     // Group by label (merge same-named periods)
     const grouped: Record<string, { totalAmount: number; totalDays: number; color: string }> = {}
 
-    overlapping.forEach(p => {
-      // Clamp period to the selected month
-      const clampStart = parseISO(p.startDate) < mStart ? mStart : parseISO(p.startDate)
-      const clampEnd = parseISO(p.endDate) > mEnd ? mEnd : parseISO(p.endDate)
-      const days = getDaysInRange(
-        format(clampStart, 'yyyy-MM-dd'),
-        format(clampEnd, 'yyyy-MM-dd')
-      )
+    candidates.forEach(p => {
+      // Only the days of the period that are in this month and already over
+      const slice = elapsedSlice(p, mStart, mEnd)
+      if (!slice) return
       const total = transactions
         .filter(t =>
           (card.config.direction !== 'income' ? t.type === 'expense' : t.type === 'income') &&
-          isWithinInterval(parseISO(t.date), { start: clampStart, end: clampEnd })
+          isWithinInterval(parseISO(t.date), slice)
         )
         .reduce((s, t) => s + t.amount, 0)
 
@@ -298,7 +350,7 @@ export function AvgDailyPerPeriodCard({ card, transactions, periods, currency, m
         grouped[p.label] = { totalAmount: 0, totalDays: 0, color: p.color }
       }
       grouped[p.label].totalAmount += total
-      grouped[p.label].totalDays += days
+      grouped[p.label].totalDays += slice.days
     })
 
     return Object.entries(grouped)
@@ -308,9 +360,18 @@ export function AvgDailyPerPeriodCard({ card, transactions, periods, currency, m
         color,
       }))
       .filter(d => d.value > 0)
-  }, [transactions, periods, card.config.direction, mStart, mEnd])
+  }, [transactions, periods, periodId, card.config.direction, mStart, mEnd])
 
-  if (!data.length) return <div className="flex items-center justify-center h-full text-text-muted text-sm">No periods this month</div>
+  if (periodId && !pinned) return (
+    <div className="flex items-center justify-center h-full text-text-muted text-sm text-center px-4">
+      The period this card was set to has been deleted
+    </div>
+  )
+  if (!data.length) return (
+    <div className="flex items-center justify-center h-full text-text-muted text-sm">
+      {pinned ? `No spending in “${pinned.label}” this month so far` : 'No periods this month'}
+    </div>
+  )
 
   return (
     <ResponsiveContainer width="100%" height="100%">
@@ -378,35 +439,27 @@ export function TopCategoryPerPeriodCard({ card, transactions, periods, currency
   const c = chartColors(theme)
   const mStart = startOfMonth(month)
   const mEnd = endOfMonth(month)
-  const direction = card.config.direction ?? 'expense'
+  const direction = categoryDirection(card)
 
   const tabs = useMemo(() => {
-    const overlapping = periods.filter(p => {
-      const pStart = parseISO(p.startDate)
-      const pEnd = parseISO(p.endDate)
-      return pStart <= mEnd && pEnd >= mStart
-    })
-
     // Merge by label
     const grouped: Record<string, { catAmounts: Record<string, number>; days: number }> = {}
     const order: string[] = []
 
-    overlapping.forEach(p => {
-      const clampStart = parseISO(p.startDate) < mStart ? mStart : parseISO(p.startDate)
-      const clampEnd = parseISO(p.endDate) > mEnd ? mEnd : parseISO(p.endDate)
+    periods.forEach(p => {
+      // Only the days of the period that are in this month and already over
+      const slice = elapsedSlice(p, mStart, mEnd)
+      if (!slice) return
 
-      const relevant = transactions.filter(t => {
-        const matchDir = direction === 'both' || t.type === direction
-        return matchDir && isWithinInterval(parseISO(t.date), { start: clampStart, end: clampEnd })
-      })
-
-      const days = getDaysInRange(format(clampStart, 'yyyy-MM-dd'), format(clampEnd, 'yyyy-MM-dd'))
+      const relevant = transactions.filter(t =>
+        t.type === direction && isWithinInterval(parseISO(t.date), slice)
+      )
 
       if (!grouped[p.label]) {
         grouped[p.label] = { catAmounts: {}, days: 0 }
         order.push(p.label)
       }
-      grouped[p.label].days += days
+      grouped[p.label].days += slice.days
       relevant.forEach(t => {
         t.categories.forEach(c => {
           grouped[p.label].catAmounts[c] = (grouped[p.label].catAmounts[c] ?? 0) + t.amount
@@ -504,13 +557,12 @@ export function CategoryBreakdownCard({ card, transactions, currency, month }: C
   const c = chartColors(theme)
   const mStart = startOfMonth(month)
   const mEnd = endOfMonth(month)
-  const direction = card.config.direction ?? 'expense'
+  const direction = categoryDirection(card)
 
   const tabs = useMemo(() => {
-    const relevant = transactions.filter(t => {
-      const matchDir = direction === 'both' || t.type === direction
-      return matchDir && isWithinInterval(parseISO(t.date), { start: mStart, end: mEnd })
-    })
+    const relevant = transactions.filter(t =>
+      t.type === direction && isWithinInterval(parseISO(t.date), { start: mStart, end: mEnd })
+    )
 
     // category → label → total
     const catMap: Record<string, Record<string, number>> = {}

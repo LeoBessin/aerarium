@@ -6,7 +6,11 @@ export function useSettings() {
   const [settings, setSettings] = useState<Settings>({ currency: 'EUR' })
 
   const load = useCallback(async () => {
-    setSettings(await api.settings.get())
+    try {
+      setSettings(await api.settings.get())
+    } catch {
+      // A lost session locks the app (lib/api); otherwise keep the defaults
+    }
   }, [])
 
   useEffect(() => { load() }, [load])

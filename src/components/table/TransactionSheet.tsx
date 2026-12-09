@@ -25,6 +25,7 @@ export function TransactionSheet({ open, onOpenChange, transaction, allTransacti
   const [categories, setCategories] = useState<string[]>([])
   const [catInput, setCatInput] = useState('')
   const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
 
   const suggestedCategories = useMemo(() => suggestCategories(allTransactions), [allTransactions])
 
@@ -63,6 +64,7 @@ export function TransactionSheet({ open, onOpenChange, transaction, allTransacti
     }
     setCatInput('')
     setActiveIndex(-1)
+    setError(null)
     typeTouched.current = false
   }, [transaction, open])
 
@@ -106,10 +108,18 @@ export function TransactionSheet({ open, onOpenChange, transaction, allTransacti
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
-    if (!label || !amount || !date) return
+    setError(null)
+    // The browser checks required/min on submit, but the amount is checked here
+    // too: a negative expense would flip its sign in every total.
+    const value = Number(amount)
+    if (!label.trim()) return setError('Enter a label.')
+    if (!Number.isFinite(value) || value <= 0) return setError('Enter an amount above zero.')
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return setError('Pick a date.')
     setSaving(true)
     try {
-      await onSave({ label, amount: parseFloat(amount), type, date, categories })
+      await onSave({ label: label.trim(), amount: Math.round(value * 100) / 100, type, date, categories })
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save the transaction.')
     } finally {
       setSaving(false)
     }
@@ -140,7 +150,7 @@ export function TransactionSheet({ open, onOpenChange, transaction, allTransacti
         </div>
 
         {/* Form */}
-        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-5">
+        <form id="transaction-form" onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-5">
           {/* Type toggle */}
           <div className="space-y-1.5">
             <Label>Type</Label>
@@ -309,9 +319,12 @@ export function TransactionSheet({ open, onOpenChange, transaction, allTransacti
         </form>
 
         {/* Footer */}
-        <div className="px-6 py-4 border-t border-border flex gap-2 justify-end">
-          <Button variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
-          <Button onClick={handleSubmit as never} disabled={saving}>
+        <div className="px-6 py-4 border-t border-border flex items-center gap-2 justify-end">
+          {error && <p role="alert" className="text-xs text-danger mr-auto">{error}</p>}
+          <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
+          {/* Outside the <form> in the DOM, so it's tied to it by id: a plain onClick
+              would skip the browser's required/min checks. */}
+          <Button type="submit" form="transaction-form" disabled={saving}>
             {saving ? 'Saving…' : transaction ? 'Save changes' : 'Add transaction'}
           </Button>
         </div>

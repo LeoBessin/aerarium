@@ -1,20 +1,79 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSettings } from '@/hooks/useSettings'
 import { useBudgets } from '@/hooks/useBudgets'
+import { useTransactions } from '@/hooks/useTransactions'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Trash2, Plus, Download, Upload } from 'lucide-react'
-import { categoryColor, DEFAULT_CATEGORIES } from '@/lib/utils'
+import { categoryColor, suggestCategories } from '@/lib/utils'
 import { api } from '@/lib/api'
-import type { AerariumData, ImportRule } from '@/types'
+import { deleteWithUndo, errorMessage, isPendingDelete, notify } from '@/lib/toast'
+import type { AerariumData, Budget, ImportRule } from '@/types'
 
 const CURRENCIES = ['EUR', 'USD', 'GBP', 'JPY', 'CHF', 'CAD', 'AUD']
+
+/** A budget amount from an input: a finite number above zero, in cents. */
+function parseBudgetAmount(raw: string): number | null {
+  const n = Number(raw)
+  return raw.trim() && Number.isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : null
+}
+
+/**
+ * One budget. The amount is edited as a local draft and saved on blur or Enter:
+ * saving on every keystroke raced requests and stored null when the field was
+ * cleared. An invalid or empty amount goes back to the saved one.
+ */
+function BudgetRow({ budget, onSave, onDelete }: {
+  budget: Budget
+  onSave: (amount: number) => Promise<unknown>
+  onDelete: () => void
+}) {
+  const [draft, setDraft] = useState(String(budget.amount))
+  useEffect(() => { setDraft(String(budget.amount)) }, [budget.amount])
+
+  async function commit() {
+    const amount = parseBudgetAmount(draft)
+    if (amount === null) return setDraft(String(budget.amount))
+    if (amount === budget.amount) return
+    try {
+      await onSave(amount)
+    } catch (e) {
+      setDraft(String(budget.amount))
+      notify({ title: `Couldn't save the ${budget.category} budget: ${errorMessage(e, 'server error')}`, variant: 'error' })
+    }
+  }
+
+  return (
+    <div className="flex items-center gap-3 p-3 rounded-md bg-surface border border-border">
+      <span className="h-2 w-2 rounded-full shrink-0" style={{ backgroundColor: categoryColor(budget.category) }} />
+      <span className="text-sm text-text-primary flex-1">{budget.category}</span>
+      <Input
+        type="number"
+        className="w-28 text-right"
+        aria-label={`${budget.category} monthly budget`}
+        value={draft}
+        min={0}
+        step="0.01"
+        onChange={e => setDraft(e.target.value)}
+        onBlur={commit}
+        onKeyDown={e => {
+          if (e.key === 'Enter') e.currentTarget.blur()
+          else if (e.key === 'Escape') setDraft(String(budget.amount))
+        }}
+      />
+      <Button variant="ghost" size="icon" onClick={onDelete} aria-label={`Delete the ${budget.category} budget`}>
+        <Trash2 className="h-3.5 w-3.5 text-text-muted hover:text-danger" />
+      </Button>
+    </div>
+  )
+}
 
 export default function SettingsPage() {
   const { settings, update } = useSettings()
   const { budgets, create, update: updateBudget, remove } = useBudgets()
+  const { transactions } = useTransactions()
   const [newCategory, setNewCategory] = useState('')
   const [newAmount, setNewAmount] = useState('')
   const [importing, setImporting] = useState(false)
@@ -22,15 +81,30 @@ export default function SettingsPage() {
   const fileRef = useRef<HTMLInputElement>(null)
   const [rules, setRules] = useState<ImportRule[]>([])
 
-  useEffect(() => { api.imports.rules().then(setRules).catch(() => {}) }, [])
+  useEffect(() => {
+    api.imports.rules()
+      .then(list => setRules(list.filter(r => !isPendingDelete(r.id))))
+      .catch(() => {})
+  }, [])
 
-  async function deleteRule(id: string) {
-    await api.imports.deleteRule(id)
-    setRules(prev => prev.filter(r => r.id !== id))
+  function deleteRule(rule: ImportRule) {
+    deleteWithUndo({
+      title: `Deleted the rule for “${rule.key}”`,
+      ids: [rule.id],
+      hide: () => setRules(prev => prev.filter(r => r.id !== rule.id)),
+      restore: () => setRules(prev => [...prev.filter(r => r.id !== rule.id), rule]),
+      commit: () => api.imports.deleteRule(rule.id),
+    })
   }
 
   async function handleExport() {
-    const blob = await api.settings.export()
+    let blob: Blob
+    try {
+      blob = await api.settings.export()
+    } catch (e) {
+      notify({ title: `Export failed: ${errorMessage(e, 'server error')}`, variant: 'error' })
+      return
+    }
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
@@ -65,10 +139,26 @@ export default function SettingsPage() {
     }
   }
 
+  // Every category you use, built-ins first: a budget is matched against
+  // transaction categories, so custom ones ("Restaurant", "Rent"…) need one too
+  const budgetable = useMemo(
+    () => suggestCategories(transactions).filter(c => !budgets.some(b => b.category === c)),
+    [transactions, budgets],
+  )
+  const sortedBudgets = useMemo(
+    () => [...budgets].sort((a, b) => a.category.localeCompare(b.category)),
+    [budgets],
+  )
+  const newAmountValue = parseBudgetAmount(newAmount)
+
   async function addBudget() {
-    if (!newCategory || !newAmount) return
-    await create({ category: newCategory, amount: parseFloat(newAmount) })
-    setNewCategory(''); setNewAmount('')
+    if (!newCategory || newAmountValue === null) return
+    try {
+      await create({ category: newCategory, amount: newAmountValue })
+      setNewCategory(''); setNewAmount('')
+    } catch (e) {
+      notify({ title: `Couldn't add the budget: ${errorMessage(e, 'server error')}`, variant: 'error' })
+    }
   }
 
   return (
@@ -102,36 +192,24 @@ export default function SettingsPage() {
           <p className="text-xs text-text-muted">Set a monthly spending cap per category. Used in the budget-vs-actual dashboard card.</p>
 
           <div className="space-y-2">
-            {budgets.map(b => (
-              <div key={b.id} className="flex items-center gap-3 p-3 rounded-md bg-surface border border-border">
-                <span
-                  className="h-2 w-2 rounded-full shrink-0"
-                  style={{ backgroundColor: categoryColor(b.category) }}
-                />
-                <span className="text-sm text-text-primary flex-1">{b.category}</span>
-                <Input
-                  type="number"
-                  className="w-28 text-right"
-                  value={b.amount}
-                  min={0}
-                  step={1}
-                  onChange={e => updateBudget(b.id, { amount: parseFloat(e.target.value) })}
-                />
-                <Button variant="ghost" size="icon" onClick={() => remove(b.id)}>
-                  <Trash2 className="h-3.5 w-3.5 text-text-muted hover:text-danger" />
-                </Button>
-              </div>
+            {sortedBudgets.map(b => (
+              <BudgetRow
+                key={b.id}
+                budget={b}
+                onSave={amount => updateBudget(b.id, { amount })}
+                onDelete={() => remove(b)}
+              />
             ))}
           </div>
 
           {/* Add budget */}
-          <div className="flex gap-2">
+          <form className="flex gap-2" onSubmit={e => { e.preventDefault(); addBudget() }}>
             <Select value={newCategory} onValueChange={setNewCategory}>
-              <SelectTrigger className="flex-1">
+              <SelectTrigger className="flex-1" aria-label="Budget category">
                 <SelectValue placeholder="Category" />
               </SelectTrigger>
               <SelectContent>
-                {DEFAULT_CATEGORIES.filter(c => !budgets.find(b => b.category === c)).map(c => (
+                {budgetable.map(c => (
                   <SelectItem key={c} value={c}>{c}</SelectItem>
                 ))}
               </SelectContent>
@@ -139,15 +217,17 @@ export default function SettingsPage() {
             <Input
               type="number"
               placeholder="Amount"
+              aria-label="Monthly amount"
               className="w-28"
               value={newAmount}
               min={0}
+              step="0.01"
               onChange={e => setNewAmount(e.target.value)}
             />
-            <Button size="icon" onClick={addBudget} disabled={!newCategory || !newAmount}>
+            <Button type="submit" size="icon" aria-label="Add budget" disabled={!newCategory || newAmountValue === null}>
               <Plus className="h-4 w-4" />
             </Button>
-          </div>
+          </form>
         </section>
 
         {/* Import rules */}
@@ -176,7 +256,13 @@ export default function SettingsPage() {
                       </span>
                     ))}
                   </span>
-                  <Button variant="ghost" size="icon" className="h-6 w-6 opacity-0 group-hover:opacity-100" onClick={() => deleteRule(r.id)}>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-6 w-6 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                    onClick={() => deleteRule(r)}
+                    aria-label={`Delete the rule for ${r.key}`}
+                  >
                     <Trash2 className="h-3 w-3 text-text-muted hover:text-danger" />
                   </Button>
                 </div>

@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { cn } from '@/lib/utils'
+import { cn, formatDate, formatDateShort } from '@/lib/utils'
 import type { DashboardCard, CardType, ChartType, Period } from '@/types'
 import { v4 as uuid } from 'uuid'
 
@@ -13,7 +13,7 @@ const CARD_TYPES: { type: CardType; label: string; description: string; chartTyp
   { type: 'total', label: 'Total', description: 'Sum of income or expenses with trend', chartTypes: ['number'] },
   { type: 'net', label: 'Net Balance', description: 'Income minus expenses with trend', chartTypes: ['number'] },
   { type: 'top-categories', label: 'Top Categories', description: 'Biggest spending categories', chartTypes: ['bar', 'pie'] },
-  { type: 'daily-breakdown', label: 'Daily Breakdown', description: 'Spend per day within the selected month', chartTypes: ['bar'] as ChartType[] },
+  { type: 'daily-breakdown', label: 'Daily Breakdown', description: 'Running balance (income minus expenses) through the month', chartTypes: ['bar'] as ChartType[] },
   { type: 'avg-daily-per-period', label: 'Avg Daily per Period', description: 'Average daily spend by period', chartTypes: ['bar'] },
   { type: 'budget-vs-actual', label: 'Budget vs Actual', description: 'Compare budgets against real spend', chartTypes: ['bar'] },
   { type: 'top-category-per-period', label: 'Top Category per Period', description: 'Which category dominated each period', chartTypes: ['bar'] },
@@ -32,7 +32,9 @@ export function CardBuilder({ open, onOpenChange, periods, onAdd }: Props) {
   const [cardType, setCardType] = useState<CardType | null>(null)
   const [chartType, setChartType] = useState<ChartType>('bar')
   const [title, setTitle] = useState('')
-  const [direction, setDirection] = useState<'income' | 'expense' | 'both'>('expense')
+  // No 'both': these cards add amounts up, and income plus expenses is not a
+  // meaningful total. The Net Balance card covers income minus expenses.
+  const [direction, setDirection] = useState<'income' | 'expense'>('expense')
   const [topN, setTopN] = useState('5')
   const [periodId, setPeriodId] = useState<string>('__all__')
 
@@ -132,7 +134,7 @@ export function CardBuilder({ open, onOpenChange, periods, onAdd }: Props) {
               <div className="space-y-1.5">
                 <Label>Direction</Label>
                 <div className="flex gap-2">
-                  {(['expense', 'income', 'both'] as const).map(d => (
+                  {(['expense', 'income'] as const).map(d => (
                     <button
                       key={d}
                       onClick={() => setDirection(d)}
@@ -171,8 +173,11 @@ export function CardBuilder({ open, onOpenChange, periods, onAdd }: Props) {
                   <SelectTrigger><SelectValue placeholder="All periods" /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="__all__">All periods</SelectItem>
-                    {periods.map(p => (
-                      <SelectItem key={p.id} value={p.id}>{p.label}</SelectItem>
+                    {/* Same-named periods recur, so the dates tell them apart */}
+                    {[...periods].sort((a, b) => b.startDate.localeCompare(a.startDate)).map(p => (
+                      <SelectItem key={p.id} value={p.id}>
+                        {p.label} · {formatDateShort(p.startDate)} – {formatDate(p.endDate)}
+                      </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>

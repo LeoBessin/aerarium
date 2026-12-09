@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useEffect } from 'react'
 import { Plus, Trash2, ArrowUpDown, ArrowUp, ArrowDown, Search, FileUp } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { useTransactions } from '@/hooks/useTransactions'
@@ -15,7 +15,7 @@ type SortKey = 'date' | 'label' | 'amount' | 'type'
 type SortDir = 'asc' | 'desc'
 
 export function TransactionTable() {
-  const { transactions, loading, create, update, remove, bulkRemove } = useTransactions()
+  const { transactions, loading, error, reload, create, update, remove } = useTransactions()
   const { settings } = useSettings()
   const navigate = useNavigate()
   const [selected, setSelected] = useState<Set<string>>(new Set())
@@ -52,8 +52,22 @@ export function TransactionTable() {
     else { setSortKey(key); setSortDir('desc') }
   }
 
+  // The selection only ever holds rows you can see: otherwise narrowing the
+  // search after ticking rows would leave "Delete N" pointing at hidden ones.
+  useEffect(() => {
+    setSelected(prev => {
+      if (!prev.size) return prev
+      const visible = new Set(filtered.map(t => t.id))
+      const next = [...prev].filter(id => visible.has(id))
+      return next.length === prev.size ? prev : new Set(next)
+    })
+  }, [filtered])
+
+  const allChecked: boolean | 'indeterminate' =
+    selected.size === 0 ? false : selected.size === filtered.length ? true : 'indeterminate'
+
   function toggleAll() {
-    if (selected.size === filtered.length) setSelected(new Set())
+    if (selected.size) setSelected(new Set())
     else setSelected(new Set(filtered.map(t => t.id)))
   }
 
@@ -65,8 +79,8 @@ export function TransactionTable() {
     })
   }
 
-  async function handleBulkDelete() {
-    await bulkRemove(Array.from(selected))
+  function handleBulkDelete() {
+    remove(transactions.filter(t => selected.has(t.id)))
     setSelected(new Set())
   }
 
@@ -79,6 +93,14 @@ export function TransactionTable() {
 
   if (loading) return (
     <div className="flex items-center justify-center h-64 text-text-muted text-sm">Loading…</div>
+  )
+
+  // Without this, a failed load looked exactly like having no transactions
+  if (error) return (
+    <div className="flex flex-col items-center justify-center h-64 gap-3 text-sm">
+      <p className="text-danger">Couldn't load transactions: {error}</p>
+      <Button variant="outline" size="sm" onClick={reload}>Try again</Button>
+    </div>
   )
 
   return (
@@ -140,8 +162,9 @@ export function TransactionTable() {
             <tr className="border-b border-border">
               <th className="w-10 px-4 py-2.5 text-left">
                 <Checkbox
-                  checked={selected.size === filtered.length && filtered.length > 0}
+                  checked={allChecked}
                   onCheckedChange={toggleAll}
+                  aria-label={selected.size ? 'Clear selection' : 'Select all shown transactions'}
                 />
               </th>
               {([
@@ -211,8 +234,9 @@ export function TransactionTable() {
                   <Button
                     variant="ghost"
                     size="icon"
-                    className="opacity-0 group-hover:opacity-100"
-                    onClick={() => remove(tx.id)}
+                    className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                    onClick={() => remove([tx])}
+                    aria-label={`Delete ${tx.label}`}
                   >
                     <Trash2 className="h-3.5 w-3.5 text-text-muted hover:text-danger" />
                   </Button>

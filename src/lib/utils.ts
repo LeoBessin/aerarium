@@ -29,8 +29,11 @@ export function formatDateShort(date: string): string {
   })
 }
 
+/** Today's date in the local timezone, as yyyy-mm-dd. (toISOString would give the
+ *  UTC date, which is still yesterday just after midnight east of Greenwich.) */
 export function isoToday(): string {
-  return new Date().toISOString().split('T')[0]
+  const d = new Date()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 
 /** Built-in categories, offered even before any transaction uses them. */

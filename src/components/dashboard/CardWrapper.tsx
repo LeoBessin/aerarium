@@ -51,8 +51,10 @@ export function CardWrapper({ card, transactions, budgets, periods, currency, mo
         <Button
           variant="ghost"
           size="icon"
-          className={`h-5 w-5 transition-opacity ${hovered ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
+          // Shown on hover, and on keyboard focus so it can be reached without a mouse
+          className={`h-5 w-5 transition-opacity focus-visible:opacity-100 ${hovered ? 'opacity-100' : 'opacity-0'}`}
           onClick={onRemove}
+          aria-label={`Remove card ${card.title}`}
         >
           <X className="h-3 w-3" />
         </Button>
