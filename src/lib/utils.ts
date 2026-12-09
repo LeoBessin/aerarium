@@ -14,8 +14,15 @@ export function formatCurrency(amount: number, currency: string): string {
   }).format(amount)
 }
 
+/** yyyy-mm-dd as a local day. (new Date('2026-12-09') is UTC midnight, which is
+ *  still the 8th west of Greenwich.) */
+const localDay = (date: string) => {
+  const [y, m, d] = date.slice(0, 10).split('-').map(Number)
+  return new Date(y, m - 1, d)
+}
+
 export function formatDate(date: string): string {
-  return new Date(date).toLocaleDateString('en-US', {
+  return localDay(date).toLocaleDateString('en-US', {
     year: 'numeric',
     month: 'short',
     day: 'numeric',
@@ -23,14 +30,17 @@ export function formatDate(date: string): string {
 }
 
 export function formatDateShort(date: string): string {
-  return new Date(date).toLocaleDateString('en-US', {
+  return localDay(date).toLocaleDateString('en-US', {
     month: 'short',
     day: 'numeric',
   })
 }
 
+/** Today's date in the local timezone, as yyyy-mm-dd. (toISOString would give the
+ *  UTC date, which is still yesterday just after midnight east of Greenwich.) */
 export function isoToday(): string {
-  return new Date().toISOString().split('T')[0]
+  const d = new Date()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 
 /** Built-in categories, offered even before any transaction uses them. */

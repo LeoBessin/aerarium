@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { api } from '@/lib/api'
+import { api, AuthError } from '@/lib/api'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 
@@ -19,8 +19,11 @@ export function LockScreen({ onAuthenticated }: Props) {
     try {
       await api.auth.login(password)
       onAuthenticated()
-    } catch {
-      setError('Invalid password')
+    } catch (err) {
+      // A 401 is a wrong password. Anything else (rate limit, server down) has its own message.
+      if (err instanceof AuthError) setError('Invalid password')
+      else if (err instanceof TypeError) setError('Could not reach the server.')
+      else setError(err instanceof Error ? err.message.replace(/ \(\d{3}\)$/, '') : 'Login failed')
       setPassword('')
     } finally {
       setLoading(false)
@@ -38,7 +41,7 @@ export function LockScreen({ onAuthenticated }: Props) {
           autoFocus
           autoComplete="current-password"
         />
-        {error && <p className="text-xs text-danger">{error}</p>}
+        {error && <p role="alert" className="text-xs text-danger">{error}</p>}
         <Button type="submit" className="w-full" disabled={loading || !password}>
           {loading ? 'Verifying…' : 'Unlock'}
         </Button>

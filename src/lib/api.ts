@@ -6,21 +6,53 @@ import type {
   Settings,
   AerariumData,
   ImportRule,
+  RecurringRule,
+  Account,
+  Transfer,
 } from '@/types'
+
+/** A recurring rule as the client edits it: the server sets id and lastCreated. */
+export type RecurringInput = Omit<RecurringRule, 'id' | 'lastCreated'>
 
 const BASE = '/api'
 
+/** An automatic copy of the data file (see server/src/store.ts). */
+export interface BackupInfo {
+  name: string
+  /** daily: before the first change of a day. pre-restore: before a restore replaced everything. */
+  kind: 'daily' | 'pre-restore'
+  size: number
+  modifiedAt: string
+}
+
 export class AuthError extends Error {}
 
-async function req<T>(path: string, options?: RequestInit): Promise<T> {
+/** Fired when the server rejects the session (expired, or the server restarted
+ *  and lost its in-memory sessions). App listens for it and shows the lock screen. */
+export const LOCKED_EVENT = 'aerarium:locked'
+
+async function send(path: string, options?: RequestInit): Promise<Response> {
   const res = await fetch(`${BASE}${path}`, {
     headers: { 'Content-Type': 'application/json' },
     credentials: 'include',
     ...options,
   })
-  if (res.status === 401) throw new AuthError('Unauthorized')
-  if (!res.ok) throw new Error(`API error ${res.status}: ${await res.text()}`)
-  return res.json() as Promise<T>
+  if (res.status === 401) {
+    // A wrong password on the lock screen is a 401 too, but not a lost session
+    if (path !== '/auth/login') window.dispatchEvent(new Event(LOCKED_EVENT))
+    throw new AuthError('Unauthorized')
+  }
+  if (!res.ok) {
+    const body = await res.text()
+    let message = body
+    try { message = (JSON.parse(body) as { error?: string }).error ?? body } catch { /* plain text */ }
+    throw new Error(message ? `${message} (${res.status})` : `Server error ${res.status}`)
+  }
+  return res
+}
+
+async function req<T>(path: string, options?: RequestInit): Promise<T> {
+  return (await send(path, options)).json() as Promise<T>
 }
 
 // Transactions
@@ -41,6 +73,28 @@ export const api = {
       req<{ deleted: number }>(`/transactions/${id}`, { method: 'DELETE' }),
     bulkDelete: (ids: string[]) =>
       req<{ deleted: number }>('/transactions', { method: 'DELETE', body: JSON.stringify({ ids }) }),
+    /** accountId '' takes them out of any account. */
+    setAccount: (ids: string[], accountId: string) =>
+      req<{ updated: number }>('/transactions/account', { method: 'PATCH', body: JSON.stringify({ ids, accountId }) }),
+  },
+  accounts: {
+    list: () => req<Account[]>('/accounts'),
+    create: (a: Omit<Account, 'id'>) =>
+      req<Account>('/accounts', { method: 'POST', body: JSON.stringify(a) }),
+    update: (id: string, a: Partial<Account>) =>
+      req<Account>(`/accounts/${id}`, { method: 'PUT', body: JSON.stringify(a) }),
+    delete: (id: string) =>
+      req<{ deleted: number }>(`/accounts/${id}`, { method: 'DELETE' }),
+  },
+  transfers: {
+    list: () => req<Transfer[]>('/transfers'),
+    /** With replaceTransactionId, that transaction is deleted in the same save. */
+    create: (t: Omit<Transfer, 'id'> & { replaceTransactionId?: string }) =>
+      req<Transfer>('/transfers', { method: 'POST', body: JSON.stringify(t) }),
+    update: (id: string, t: Partial<Transfer>) =>
+      req<Transfer>(`/transfers/${id}`, { method: 'PUT', body: JSON.stringify(t) }),
+    delete: (id: string) =>
+      req<{ deleted: number }>(`/transfers/${id}`, { method: 'DELETE' }),
   },
   periods: {
     list: () => req<Period[]>('/periods'),
@@ -79,8 +133,27 @@ export const api = {
     get: () => req<Settings>('/settings'),
     update: (s: Partial<Settings>) =>
       req<Settings>('/settings', { method: 'PUT', body: JSON.stringify(s) }),
-    export: () => fetch('/api/settings/export', { credentials: 'include' }).then(r => r.blob()),
+    // Through send(), so an expired session locks the app instead of downloading
+    // the 401 error body as aerarium.json
+    export: async () => (await send('/settings/export')).blob(),
+    /** Replaces everything; the server keeps a copy of the current data first. */
     import: (data: AerariumData) =>
-      req<{ ok: boolean }>('/settings/import', { method: 'POST', body: JSON.stringify(data) }),
+      req<{ ok: boolean; backup: string | null }>('/settings/import', { method: 'POST', body: JSON.stringify(data) }),
+  },
+  recurring: {
+    list: () => req<RecurringRule[]>('/recurring'),
+    /** `created`: occurrences already due, created at once. */
+    create: (rule: RecurringInput) =>
+      req<{ rule: RecurringRule; created: number }>('/recurring', { method: 'POST', body: JSON.stringify(rule) }),
+    update: (id: string, rule: Partial<RecurringInput>) =>
+      req<{ rule: RecurringRule; created: number }>(`/recurring/${id}`, { method: 'PUT', body: JSON.stringify(rule) }),
+    delete: (id: string) =>
+      req<{ deleted: number }>(`/recurring/${id}`, { method: 'DELETE' }),
+  },
+  backups: {
+    list: () => req<BackupInfo[]>('/backups'),
+    download: async (name: string) => (await send(`/backups/${encodeURIComponent(name)}`)).blob(),
+    restore: (name: string) =>
+      req<{ ok: boolean; backup: string | null }>(`/backups/${encodeURIComponent(name)}/restore`, { method: 'POST' }),
   },
 }

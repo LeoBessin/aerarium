@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { cn } from '@/lib/utils'
+import { cn, formatDate, formatDateShort } from '@/lib/utils'
 import type { DashboardCard, CardType, ChartType, Period } from '@/types'
 import { v4 as uuid } from 'uuid'
 
@@ -13,11 +13,12 @@ const CARD_TYPES: { type: CardType; label: string; description: string; chartTyp
   { type: 'total', label: 'Total', description: 'Sum of income or expenses with trend', chartTypes: ['number'] },
   { type: 'net', label: 'Net Balance', description: 'Income minus expenses with trend', chartTypes: ['number'] },
   { type: 'top-categories', label: 'Top Categories', description: 'Biggest spending categories', chartTypes: ['bar', 'pie'] },
-  { type: 'daily-breakdown', label: 'Daily Breakdown', description: 'Spend per day within the selected month', chartTypes: ['bar'] as ChartType[] },
+  { type: 'daily-breakdown', label: 'Daily Breakdown', description: 'Running balance (income minus expenses) through the month', chartTypes: ['bar'] as ChartType[] },
   { type: 'avg-daily-per-period', label: 'Avg Daily per Period', description: 'Average daily spend by period', chartTypes: ['bar'] },
   { type: 'budget-vs-actual', label: 'Budget vs Actual', description: 'Compare budgets against real spend', chartTypes: ['bar'] },
   { type: 'top-category-per-period', label: 'Top Category per Period', description: 'Which category dominated each period', chartTypes: ['bar'] },
   { type: 'category-breakdown', label: 'Category Breakdown', description: 'Transaction totals by label within each category', chartTypes: ['bar'] },
+  { type: 'account-balances', label: 'Account Balances', description: 'Balance of each account, or the total over a year', chartTypes: ['number', 'line'] },
 ]
 
 interface Props {
@@ -32,13 +33,16 @@ export function CardBuilder({ open, onOpenChange, periods, onAdd }: Props) {
   const [cardType, setCardType] = useState<CardType | null>(null)
   const [chartType, setChartType] = useState<ChartType>('bar')
   const [title, setTitle] = useState('')
-  const [direction, setDirection] = useState<'income' | 'expense' | 'both'>('expense')
+  // No 'both': these cards add amounts up, and income plus expenses is not a
+  // meaningful total. The Net Balance card covers income minus expenses.
+  const [direction, setDirection] = useState<'income' | 'expense'>('expense')
   const [topN, setTopN] = useState('5')
+  const [categoryMode, setCategoryMode] = useState<'main' | 'all'>('main')
   const [periodId, setPeriodId] = useState<string>('__all__')
 
   function reset() {
     setStep(0); setCardType(null); setChartType('bar')
-    setTitle(''); setDirection('expense'); setTopN('5'); setPeriodId('__all__')
+    setTitle(''); setDirection('expense'); setTopN('5'); setPeriodId('__all__'); setCategoryMode('main')
   }
 
   function handleClose() { reset(); onOpenChange(false) }
@@ -62,6 +66,7 @@ export function CardBuilder({ open, onOpenChange, periods, onAdd }: Props) {
       config: {
         direction: cardType === 'total' || cardType === 'top-categories' || cardType === 'top-category-per-period' || cardType === 'category-breakdown' ? direction : undefined,
         topN: cardType === 'top-categories' ? parseInt(topN) : undefined,
+        categoryMode: offersCategoryMode && categoryMode === 'all' ? 'all' : undefined,
         periodId: periodId !== '__all__' ? periodId : undefined,
       },
       layout: { x: 0, y: 9999, w: 4, h: 3 },
@@ -71,6 +76,10 @@ export function CardBuilder({ open, onOpenChange, periods, onAdd }: Props) {
   }
 
   const selectedTypeDef = CARD_TYPES.find(x => x.type === cardType)
+  // A pie always counts main categories: overlapping tags would make slices add up to more than 100%
+  const offersCategoryMode =
+    (cardType === 'top-categories' && chartType !== 'pie') ||
+    cardType === 'top-category-per-period' || cardType === 'category-breakdown'
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
@@ -132,7 +141,7 @@ export function CardBuilder({ open, onOpenChange, periods, onAdd }: Props) {
               <div className="space-y-1.5">
                 <Label>Direction</Label>
                 <div className="flex gap-2">
-                  {(['expense', 'income', 'both'] as const).map(d => (
+                  {(['expense', 'income'] as const).map(d => (
                     <button
                       key={d}
                       onClick={() => setDirection(d)}
@@ -147,6 +156,37 @@ export function CardBuilder({ open, onOpenChange, periods, onAdd }: Props) {
                     </button>
                   ))}
                 </div>
+              </div>
+            )}
+
+            {offersCategoryMode && (
+              <div className="space-y-1.5">
+                <Label>Transactions with several categories</Label>
+                <div className="flex gap-2">
+                  {([
+                    ['main', 'Main category only'],
+                    ['all', 'Every category'],
+                  ] as const).map(([mode, text]) => (
+                    <button
+                      key={mode}
+                      onClick={() => setCategoryMode(mode)}
+                      aria-pressed={categoryMode === mode}
+                      className={cn(
+                        'flex-1 py-1.5 rounded-md border text-sm font-medium transition-colors',
+                        categoryMode === mode
+                          ? 'border-accent bg-accent/10 text-accent'
+                          : 'border-border text-text-muted hover:text-text-secondary'
+                      )}
+                    >
+                      {text}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-xs text-text-muted">
+                  {categoryMode === 'main'
+                    ? 'Each transaction counts once, in its first category, so the bars add up to the total.'
+                    : 'A transaction counts fully in each of its categories: useful for tags, but bars overlap.'}
+                </p>
               </div>
             )}
 
@@ -171,8 +211,11 @@ export function CardBuilder({ open, onOpenChange, periods, onAdd }: Props) {
                   <SelectTrigger><SelectValue placeholder="All periods" /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="__all__">All periods</SelectItem>
-                    {periods.map(p => (
-                      <SelectItem key={p.id} value={p.id}>{p.label}</SelectItem>
+                    {/* Same-named periods recur, so the dates tell them apart */}
+                    {[...periods].sort((a, b) => b.startDate.localeCompare(a.startDate)).map(p => (
+                      <SelectItem key={p.id} value={p.id}>
+                        {p.label} · {formatDateShort(p.startDate)} – {formatDate(p.endDate)}
+                      </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>

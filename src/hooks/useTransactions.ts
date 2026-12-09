@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react'
 import { api } from '@/lib/api'
+import { deleteWithUndo, isPendingDelete } from '@/lib/toast'
 import type { Transaction } from '@/types'
 
 export function useTransactions() {
@@ -10,10 +11,11 @@ export function useTransactions() {
   const load = useCallback(async () => {
     try {
       setLoading(true)
-      setTransactions(await api.transactions.list())
+      const list = await api.transactions.list()
+      setTransactions(list.filter(t => !isPendingDelete(t.id)))
       setError(null)
     } catch (e) {
-      setError(String(e))
+      setError(e instanceof Error ? e.message : String(e))
     } finally {
       setLoading(false)
     }
@@ -33,15 +35,20 @@ export function useTransactions() {
     return updated
   }, [])
 
-  const remove = useCallback(async (id: string) => {
-    await api.transactions.delete(id)
-    setTransactions(prev => prev.filter(t => t.id !== id))
+  /** Hide the transactions now; they're deleted on the server unless Undo is clicked. */
+  const remove = useCallback((txs: Transaction[]) => {
+    if (!txs.length) return
+    const ids = new Set(txs.map(t => t.id))
+    deleteWithUndo({
+      title: txs.length === 1 ? `Deleted “${txs[0].label}”` : `Deleted ${txs.length} transactions`,
+      ids: [...ids],
+      hide: () => setTransactions(prev => prev.filter(t => !ids.has(t.id))),
+      restore: () => setTransactions(prev => [...prev.filter(t => !ids.has(t.id)), ...txs]),
+      commit: () => txs.length === 1
+        ? api.transactions.delete(txs[0].id)
+        : api.transactions.bulkDelete([...ids]),
+    })
   }, [])
 
-  const bulkRemove = useCallback(async (ids: string[]) => {
-    await api.transactions.bulkDelete(ids)
-    setTransactions(prev => prev.filter(t => !ids.includes(t.id)))
-  }, [])
-
-  return { transactions, loading, error, create, update, remove, bulkRemove, reload: load }
+  return { transactions, loading, error, create, update, remove, reload: load }
 }

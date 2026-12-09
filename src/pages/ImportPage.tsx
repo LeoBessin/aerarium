@@ -1,17 +1,44 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ArrowLeft, ChevronRight, FileUp, Plus, X } from 'lucide-react'
+import { ArrowLeft, ChevronRight, FileUp, Plus } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
+import { CategoryChips } from '@/components/ui/category-chips'
 import { useSettings } from '@/hooks/useSettings'
+import { useAccounts } from '@/hooks/useAccounts'
+import { AccountSelect } from '@/components/accounts/AccountDialogs'
 import { api } from '@/lib/api'
 import {
   buildImport, buildLabelIndex, decodeCsv, needsReview, parseBankCsv,
   type ClassSource, type ImportGroup, type ImportRow,
 } from '@/lib/bankImport'
-import { categoryColor, cn, formatCurrency, formatDate, suggestCategories } from '@/lib/utils'
-import type { Transaction } from '@/types'
+import { cn, formatCurrency, formatDate, suggestCategories } from '@/lib/utils'
+import type { Transaction, Transfer } from '@/types'
+
+const LAST_ACCOUNT_KEY = 'aerarium:import-account'
+
+/**
+ * What a new bank row is checked against, seen from the account being imported
+ * into: its transactions and those in no account, plus its transfers as the
+ * expense (out) or income (in) they look like on the statement. A transfer
+ * made from an imported row keeps its bank reference, so it isn't imported again.
+ */
+function comparableEntries(transactions: Transaction[], transfers: Transfer[], accountId: string): Transaction[] {
+  const own = transactions.filter(t => !t.accountId || !accountId || t.accountId === accountId)
+  const moves = transfers
+    .filter(t => (accountId ? t.fromAccountId === accountId || t.toAccountId === accountId : !!t.importRef))
+    .map((t): Transaction => ({
+      id: t.id,
+      label: t.label ?? 'Transfer',
+      amount: t.amount,
+      type: t.fromAccountId === accountId ? 'expense' : 'income',
+      date: t.date,
+      categories: [],
+      ...(t.importRef ? { importRef: t.importRef } : {}),
+    }))
+  return [...own, ...moves]
+}
 
 /**
  * `flagged` is fixed at load so a merchant doesn't vanish from "Needs review" mid-edit.
@@ -45,6 +72,13 @@ const STATUS_TEXT: Record<ImportRow['status'], string> = {
 export default function ImportPage() {
   const navigate = useNavigate()
   const { settings } = useSettings()
+  const { accounts, transfers } = useAccounts()
+  const activeAccounts = useMemo(() => accounts.filter(a => !a.archived), [accounts])
+  // The account the file comes from; the last one used is offered again
+  const [accountId, setAccountId] = useState(() => {
+    try { return localStorage.getItem(LAST_ACCOUNT_KEY) ?? '' } catch { return '' }
+  })
+  const chosenAccount = activeAccounts.find(a => a.id === accountId)
   const fileRef = useRef<HTMLInputElement>(null)
   const [existing, setExisting] = useState<Transaction[] | null>(null)
   const [fileName, setFileName] = useState<string | null>(null)
@@ -73,7 +107,7 @@ export default function ImportPage() {
       const rules = await api.imports.rules()
       const { rows: parsed, skipped } = parseBankCsv(decodeCsv(await file.arrayBuffer()))
       setUnreadLines(skipped)
-      const built = buildImport(parsed, existing, rules, index)
+      const built = buildImport(parsed, comparableEntries(existing, transfers, chosenAccount?.id ?? ''), rules, index)
         // Unresolved merchants first, then the ones with the most rows. Sorted once
         // here, not on render, so a row doesn't jump away while you edit it.
         .sort((a, b) =>
@@ -94,7 +128,7 @@ export default function ImportPage() {
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     }
-  }, [existing, index])
+  }, [existing, index, transfers, chosenAccount])
 
   // ── Group edits ────────────────────────────────────────────────────────────
 
@@ -155,6 +189,7 @@ export default function ImportPage() {
           date: r.date,
           categories: g.categories,
           importRef: r.importRef,
+          ...(chosenAccount ? { accountId: chosenAccount.id } : {}),
         })),
       )
       // Remember every merchant you imported or touched, so next time it's automatic
@@ -200,7 +235,7 @@ export default function ImportPage() {
 
   return (
     <div className="flex flex-col h-full">
-      <div className="px-6 py-4 border-b border-border flex items-center gap-3">
+      <div className="px-4 sm:px-6 py-4 border-b border-border flex items-center gap-3">
         <Button variant="ghost" size="icon" onClick={() => navigate('/transactions')} title="Back to transactions">
           <ArrowLeft className="h-4 w-4" />
         </Button>
@@ -208,6 +243,7 @@ export default function ImportPage() {
           <h1 className="text-sm font-semibold text-text-primary">Import bank transactions</h1>
           <p className="text-xs text-text-muted mt-0.5 truncate">
             {fileName ?? 'Upload a CSV export from your bank'}
+            {fileName && chosenAccount && ` · into ${chosenAccount.name}`}
           </p>
         </div>
         {fileName && (
@@ -220,27 +256,44 @@ export default function ImportPage() {
       </div>
 
       {error && (
-        <div className="mx-6 mt-4 rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">
+        <div className="mx-4 sm:mx-6 mt-4 rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger">
           {error}
         </div>
       )}
 
       {notice && (
-        <div className="mx-6 mt-4 rounded-md border border-border bg-surface-overlay px-3 py-2 text-xs text-text-secondary flex items-center gap-3">
+        <div className="mx-4 sm:mx-6 mt-4 rounded-md border border-border bg-surface-overlay px-3 py-2 text-xs text-text-secondary flex items-center gap-3">
           <span className="flex-1">{notice}</span>
           <Button variant="outline" size="sm" onClick={() => navigate('/transactions')}>View transactions</Button>
         </div>
       )}
 
       {fileName && unreadLines > 0 && (
-        <div className="mx-6 mt-4 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning">
+        <div className="mx-4 sm:mx-6 mt-4 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning">
           {unreadLines} line{unreadLines !== 1 ? 's' : ''} in the file had no readable date or amount and
           {unreadLines !== 1 ? ' were' : ' was'} left out.
         </div>
       )}
 
       {!fileName ? (
-        <div className="flex-1 p-6">
+        <div className="flex-1 p-4 sm:p-6 space-y-4">
+          {activeAccounts.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <label htmlFor="import-account" className="text-text-secondary">Account this file comes from</label>
+              <AccountSelect
+                id="import-account"
+                label="Account this file comes from"
+                accounts={activeAccounts}
+                value={chosenAccount?.id ?? ''}
+                onChange={v => {
+                  setAccountId(v)
+                  try { localStorage.setItem(LAST_ACCOUNT_KEY, v) } catch { /* private mode */ }
+                }}
+                none="No account"
+                className="w-56"
+              />
+            </div>
+          )}
           <button
             type="button"
             onClick={() => fileRef.current?.click()}
@@ -269,7 +322,7 @@ export default function ImportPage() {
       ) : (
         <>
           {/* Summary & filters */}
-          <div className="flex items-center gap-2 px-6 py-3 border-b border-border text-xs">
+          <div className="flex items-center gap-2 px-4 sm:px-6 py-3 border-b border-border text-xs">
             <div className="flex items-center gap-1 rounded-md border border-border p-0.5">
               {([
                 ['all', `All merchants · ${groups.length}`],
@@ -343,7 +396,7 @@ export default function ImportPage() {
             </datalist>
           </div>
 
-          <div className="px-6 py-3 border-t border-border flex items-center gap-3">
+          <div className="px-4 sm:px-6 py-3 border-t border-border flex flex-wrap items-center gap-3">
             <span className="text-xs text-text-muted flex-1">
               {stats.include} transaction{stats.include !== 1 ? 's' : ''} selected
               {stats.review > 0 && (
@@ -473,19 +526,7 @@ function CategoryEditor({ value, known, onChange }: { value: string[]; known: st
 
   return (
     <div className="flex flex-wrap items-center gap-1 min-h-8">
-      {value.map(cat => (
-        <button
-          key={cat}
-          type="button"
-          onClick={() => onChange(value.filter(c => c !== cat))}
-          className="chip inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-2xs font-medium transition-opacity hover:opacity-70"
-          style={{ '--chip': categoryColor(cat) } as React.CSSProperties}
-          title="Remove"
-        >
-          {cat}
-          <X className="h-2.5 w-2.5" />
-        </button>
-      ))}
+      <CategoryChips value={value} onChange={onChange} />
       <div className="relative">
         <Plus className="absolute left-1.5 top-1/2 -translate-y-1/2 h-3 w-3 text-text-muted pointer-events-none" />
         <input

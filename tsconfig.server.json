@@ -10,5 +10,6 @@
     "outDir": "dist-server",
     "baseUrl": "."
   },
-  "include": ["server/src"]
+  "include": ["server/src"],
+  "exclude": ["server/src/**/*.test.ts"]
 }

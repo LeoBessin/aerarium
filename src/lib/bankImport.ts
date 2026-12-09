@@ -10,6 +10,7 @@
  */
 import type { ImportRule, Transaction, TransactionType } from '@/types'
 import { latestByLabel } from '@/lib/utils'
+import { roundCents } from '@/lib/money'
 
 export type ClassSource = 'rule' | 'match' | 'guess' | 'none'
 export type RowStatus = 'new' | 'imported' | 'duplicate' | 'internal'
@@ -88,11 +89,21 @@ export function decodeCsv(buf: ArrayBuffer): string {
   return text.replace(/^﻿/, '')
 }
 
-function splitCsv(text: string): string[][] {
-  const firstLine = text.slice(0, text.search(/\r?\n/) >>> 0 || text.length)
-  const delim = [';', ',', '\t'].reduce((best, d) =>
-    firstLine.split(d).length > firstLine.split(best).length ? d : best,
-  )
+type Delimiter = ';' | ',' | '\t'
+const DELIMITERS: Delimiter[] = [';', ',', '\t']
+
+/**
+ * Separators to try, most frequent in the start of the file first. Guessing
+ * from the first line alone failed when a bank puts an account line or a
+ * balance above the header; parseBankCsv tries each until one yields a header.
+ */
+function delimiterCandidates(text: string): Delimiter[] {
+  const head = text.slice(0, 4096)
+  const count = (d: string) => head.split(d).length - 1
+  return [...DELIMITERS].sort((a, b) => count(b) - count(a))
+}
+
+function splitCsv(text: string, delim: Delimiter): string[][] {
   const rows: string[][] = []
   let row: string[] = []
   let field = ''
@@ -156,16 +167,54 @@ function parseDate(s: string, order: DateOrder): string | null {
   return null
 }
 
-function parseAmount(s: string): number | null {
-  let v = s.replace(/[\s  €$£]/g, '')
+/**
+ * A bank amount, signed. Accepts the formats banks actually export:
+ * "-12,50", "1 234,56", "1.234,56", "1,234.56", "1,234" (a thousand),
+ * "(12.50)" and "12,50-" (negative), "-12.50 EUR", "€12.50", "−12,50".
+ */
+export function parseAmount(s: string): number | null {
+  let v = s.trim()
   if (!v) return null
+  let negative = false
+  // Accounting style: (12.50)
+  if (/^\(.*\)$/.test(v)) { negative = true; v = v.slice(1, -1) }
+  v = v
+    .replace(/[−–]/g, '-') // typographic minus / en dash
+    .replace(/[^\d.,+-]/g, '') // spaces of every kind, currency symbols and codes
+  // Sign before or after the number: "-12,50", "12,50-", "+5,00"
+  const sign = v.match(/^([+-]?)([\d.,]+)([+-]?)$/)
+  if (!sign || !/\d/.test(sign[2])) return null
+  if (sign[1] === '-' || sign[3] === '-') negative = !negative
+  v = sign[2]
+
   const lastComma = v.lastIndexOf(',')
   const lastDot = v.lastIndexOf('.')
-  // Whichever separator comes last is the decimal one; the other groups thousands
-  if (lastComma > lastDot) v = v.replace(/\./g, '').replace(',', '.')
-  else v = v.replace(/,/g, '')
+  let decimal: ',' | '.' | null
+  if (lastComma !== -1 && lastDot !== -1) {
+    // Both used: whichever comes last is the decimal one ("1.234,56", "1,234.56")
+    decimal = lastComma > lastDot ? ',' : '.'
+  } else if (lastComma === -1 && lastDot === -1) {
+    decimal = null
+  } else {
+    // One kind only. It groups thousands when it repeats ("1.234.567") or is
+    // followed by exactly three digits after a non-zero ("1,234"); money has
+    // two decimals, so "1,234" is a thousand, not one and a quarter.
+    const sep = lastComma !== -1 ? ',' : '.'
+    const repeats = v.indexOf(sep) !== v.lastIndexOf(sep)
+    const digitsAfter = v.length - v.lastIndexOf(sep) - 1
+    const leadingZero = /^0?[.,]/.test(v)
+    decimal = repeats || (digitsAfter === 3 && !leadingZero) ? null : sep
+  }
+  // Grouping separators must split the digits into threes ("1.234.567"), and
+  // the decimal one appears once: "12..5" is a typo, not 125.
+  const group = decimal === ',' ? '\\.' : decimal === '.' ? ',' : '[.,]'
+  const dec = decimal === ',' ? ',' : '\\.'
+  const wellFormed = new RegExp(`^(\\d+|\\d{1,3}(${group}\\d{3})+)${decimal ? `(${dec}\\d*)?` : ''}$|^${dec}\\d+$`)
+  if (!wellFormed.test(v)) return null
+  v = v.replace(new RegExp(group, 'g'), '')
+  if (decimal === ',') v = v.replace(',', '.')
   const n = Number(v)
-  return Number.isFinite(n) ? n : null
+  return Number.isFinite(n) ? (negative ? -n : n) : null
 }
 
 /** Index of the first header matching any pattern, in pattern order. */
@@ -186,16 +235,25 @@ export interface ParseResult {
   skipped: number
 }
 
+/**
+ * Some banks put account details or a balance above the header: the header is
+ * the first line, among the first 30, that has both a date and a label column.
+ */
+function findHeader(table: string[][]): number {
+  return table.slice(0, 30).findIndex(r => {
+    const h = r.map(normalize)
+    return findCol(h, ...DATE_HEADERS) !== -1 && findCol(h, ...LABEL_HEADERS) !== -1
+  })
+}
+
 export function parseBankCsv(text: string): ParseResult {
-  const table = splitCsv(text)
-  // Some banks put account details or a balance above the header: take the
-  // first line that has both a date column and a label column.
-  const headerAt = table
-    .slice(0, 30)
-    .findIndex(r => {
-      const h = r.map(normalize)
-      return findCol(h, ...DATE_HEADERS) !== -1 && findCol(h, ...LABEL_HEADERS) !== -1
-    })
+  let table: string[][] = []
+  let headerAt = -1
+  for (const delim of delimiterCandidates(text)) {
+    table = splitCsv(text, delim)
+    headerAt = findHeader(table)
+    if (headerAt !== -1) break
+  }
   if (headerAt === -1) throw new Error('No header line with a date and a label column was found.')
   const headers = table[headerAt].map(normalize)
   const body = table.slice(headerAt + 1)
@@ -388,14 +446,63 @@ function classify(
 const DAY = 86_400_000
 const DUP_WINDOW_DAYS = 3
 
+/** Date, merchant and signed amount: what a bank row is, whatever file it comes in. */
+function identityBase(p: ParsedRow): string {
+  return `csv:${p.date}|${bankKey(p.bankLabel)}|${p.amount.toFixed(2)}`
+}
+
+/**
+ * The importRef of a bank row. It depends only on the row itself, never on the
+ * other rows of the file, so the same operation gets the same ref from a
+ * one-month export and from a three-month one.
+ *
+ * The bank's reference is added when there is one, to tell apart two identical
+ * purchases on the same day, but it is never the identity on its own: some
+ * banks repeat one reference on every debit of a mandate, so January's and
+ * February's electricity bill would otherwise look like the same transaction.
+ *
+ * Rows that are still identical (same day, merchant, amount and reference) are
+ * numbered #2, #3… by buildImport, in file order.
+ */
+export function importIdentity(p: ParsedRow): string {
+  const base = identityBase(p)
+  return p.reference ? `${base}|ref:${p.reference}` : base
+}
+
+/**
+ * Finds the stored transaction a bank row was imported as, if any. Besides
+ * today's refs it recognises the two formats earlier versions stored, so data
+ * imported before this change is still matched:
+ *  - the bare bank reference, when it was unique in its file. Only trusted
+ *    with the same date and amount, since banks reuse mandate references;
+ *  - "csv:date|key|amount|n", the old generated ref.
+ * Each stored transaction matches at most one row (`claimed`).
+ */
+function priorImportFinder(existing: Transaction[], claimed: Set<string>) {
+  const imported = existing.filter(t => t.importRef)
+  const byRef = new Map(imported.map(t => [t.importRef!, t]))
+  return (p: ParsedRow, importRef: string): Transaction | undefined => {
+    const exact = byRef.get(importRef)
+    if (exact && !claimed.has(exact.id)) return exact
+    const base = identityBase(p)
+    const amount = Math.abs(p.amount)
+    return imported.find(t => {
+      if (claimed.has(t.id) || t.date !== p.date || Math.abs(t.amount - amount) > 0.005) return false
+      const ref = t.importRef!
+      if (p.reference && ref === p.reference) return true
+      return ref.startsWith(`${base}|`) && /^\d+$/.test(ref.slice(base.length + 1))
+    })
+  }
+}
+
 function daysBetween(a: string, b: string): number {
   return Math.abs(Date.parse(a) - Date.parse(b)) / DAY
 }
 
 /**
  * Turn parsed CSV rows into reviewable groups (one per bank label).
- * Each row is checked against existing data: a stored importRef means it was
- * imported before; otherwise an existing transaction with the same type and
+ * Each row is checked against existing data: a stored importRef (see
+ * importIdentity) means it was imported before; otherwise an existing transaction with the same type and
  * amount within a few days is flagged as a likely manual entry of the same
  * purchase. Matching is one-to-one, so two identical coffees stay two rows.
  */
@@ -406,28 +513,21 @@ export function buildImport(
   index: LabelIndex = buildLabelIndex(existing),
 ): ImportGroup[] {
   const ruleMap = new Map(rules.map(r => [r.key, r]))
-  const byRef = new Map(existing.filter(t => t.importRef).map(t => [t.importRef!, t]))
   const claimed = new Set<string>()
 
-  // A bank reference is only an identity if it's unique within the file; a
-  // recurring mandate reference would otherwise collapse many rows into one.
-  const refCount = new Map<string, number>()
-  parsed.forEach(p => p.reference && refCount.set(p.reference, (refCount.get(p.reference) ?? 0) + 1))
-
-  // Synthesize stable refs for the rest (fees, some transfers)
   const seen = new Map<string, number>()
   const refOf = (p: ParsedRow) => {
-    if (p.reference && refCount.get(p.reference) === 1) return p.reference
-    const base = `csv:${p.date}|${bankKey(p.bankLabel)}|${p.amount.toFixed(2)}`
-    const n = (seen.get(base) ?? 0) + 1
-    seen.set(base, n)
-    return `${base}|${n}`
+    const id = importIdentity(p)
+    const n = (seen.get(id) ?? 0) + 1
+    seen.set(id, n)
+    return n === 1 ? id : `${id}|#${n}`
   }
+  const findPrior = priorImportFinder(existing, claimed)
 
   const rows: (ImportRow & { parsed: ParsedRow })[] = parsed.map((p, i) => {
     const importRef = refOf(p)
     const type: TransactionType = p.amount < 0 ? 'expense' : 'income'
-    const prior = byRef.get(importRef)
+    const prior = findPrior(p, importRef)
     if (prior) claimed.add(prior.id)
     return {
       uid: `${i}`,
@@ -436,7 +536,7 @@ export function buildImport(
       bankLabel: p.bankLabel,
       rawLabel: p.rawLabel,
       bankCategory: p.bankCategory,
-      amount: Math.round(Math.abs(p.amount) * 100) / 100,
+      amount: roundCents(Math.abs(p.amount)),
       type,
       importRef,
       status: prior ? 'imported' : isInternalTransfer(p) ? 'internal' : 'new',

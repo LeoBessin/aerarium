@@ -1,12 +1,18 @@
 import { useState, useEffect, useCallback } from 'react'
 import { api } from '@/lib/api'
+import { deleteWithUndo, isPendingDelete } from '@/lib/toast'
 import type { Budget } from '@/types'
 
 export function useBudgets() {
   const [budgets, setBudgets] = useState<Budget[]>([])
 
   const load = useCallback(async () => {
-    setBudgets(await api.budgets.list())
+    try {
+      const list = await api.budgets.list()
+      setBudgets(list.filter(b => !isPendingDelete(b.id)))
+    } catch {
+      // A lost session locks the app (lib/api); anything else leaves the list empty
+    }
   }, [])
 
   useEffect(() => { load() }, [load])
@@ -23,9 +29,15 @@ export function useBudgets() {
     return updated
   }, [])
 
-  const remove = useCallback(async (id: string) => {
-    await api.budgets.delete(id)
-    setBudgets(prev => prev.filter(x => x.id !== id))
+  /** Hide the budget now; it's deleted on the server unless Undo is clicked. */
+  const remove = useCallback((budget: Budget) => {
+    deleteWithUndo({
+      title: `Deleted the ${budget.category} budget`,
+      ids: [budget.id],
+      hide: () => setBudgets(prev => prev.filter(x => x.id !== budget.id)),
+      restore: () => setBudgets(prev => [...prev.filter(x => x.id !== budget.id), budget]),
+      commit: () => api.budgets.delete(budget.id),
+    })
   }, [])
 
   return { budgets, create, update, remove, reload: load }
