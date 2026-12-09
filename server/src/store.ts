@@ -13,6 +13,7 @@ function defaultData(): AerariumData {
     dashboard: [],
     settings: { currency: 'EUR' },
     importRules: [],
+    recurring: [],
   }
 }
 
@@ -31,7 +32,7 @@ export class DataFileError extends Error {
   }
 }
 
-const LIST_KEYS = ['transactions', 'periods', 'budgets', 'dashboard'] as const
+const LIST_KEYS = ['transactions', 'periods', 'budgets', 'dashboard', 'importRules', 'recurring'] as const
 
 export function readData(): AerariumData {
   let raw: string
@@ -119,7 +120,8 @@ export function isBackupName(name: string): boolean {
   return DAILY.test(name) || PRE_RESTORE.test(name)
 }
 
-function localDay(d = new Date()): string {
+/** Today (or `d`) as yyyy-mm-dd in the server's time zone (TZ). */
+export function localDay(d = new Date()): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 

@@ -18,6 +18,7 @@ A self-hosted personal finance tracker. Track transactions, define periods, buil
   - **Category Breakdown** — transaction totals by label within each category, one tab per category
 - **Monthly budgets** — set spending caps per category
 - **Password protection** — single master password via environment variable, session cookie with 24h TTL. Repeated wrong passwords lock the client IP out for increasing periods (1 minute, doubling up to 1 hour).
+- **Recurring transactions** — rent, salary, subscriptions: every N weeks, months or years, with an optional end date. Each occurrence is added as a normal transaction on its date (you can edit or delete it like any other), and the bank CSV import flags it as a duplicate when the same payment arrives. Rules can be paused, edited (future occurrences only) or stopped from the Recurring page, or created by choosing "Repeats" when adding a transaction.
 - **Bank CSV import** — upload your bank's CSV export from the Transactions page. Each merchant is matched to your existing labels and categories (or the bank's own category as a fallback), likely duplicates of manual entries are unchecked, and internal transfers are skipped. Your corrections are saved as rules, so the next import is classified automatically and re-importing the same file adds nothing.
 - **Import / Export** — full data backup and restore as JSON from the Settings page. A file is checked record by record before anything is replaced, and you see what will change first.
 - **Automatic backups** — a copy of your data before the first change of each day (last 30 kept) and before every restore, listed and restorable from Settings.
@@ -206,6 +207,7 @@ server {
 |---|---|---|
 | `AERARIUM_PASSWORD` | Yes | Master password for the lock screen. The server refuses to start without it. |
 | `PORT` | No | Port the server listens on. Defaults to `3001`. |
+| `TZ` | No | Your time zone, e.g. `Europe/Paris`. Recurring transactions are created on the server's date, and Docker containers run in UTC otherwise, so they'd appear an hour or two late. |
 | `HOST` | No | Interface to listen on. Defaults to `0.0.0.0` (needed in Docker). Use `127.0.0.1` on a bare host behind a reverse proxy. |
 | `AERARIUM_DATA_FILE` | No | Data file, relative to the project folder or absolute. Defaults to `data/aerarium.json`. Backups go in a `backups/` folder next to it. |
 | `TRUST_PROXY` | No | Proxies allowed to set `X-Forwarded-For`/`-Proto` ([Express "trust proxy"](https://expressjs.com/en/guide/behind-proxies.html) syntax). Defaults to `loopback, linklocal, uniquelocal`: nginx on the same host or in front of Docker. |

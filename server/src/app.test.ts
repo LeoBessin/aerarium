@@ -186,7 +186,7 @@ describe('restore', () => {
     expect(list).toHaveLength(1)
     const res = await send('POST', `/api/backups/${list[0].name}/restore`)
     expect(res.status).toBe(200)
-    expect(JSON.parse(readFile())).toEqual(seed)
+    expect(JSON.parse(readFile())).toEqual({ ...seed, recurring: [] }) // restore fills in lists older files lack
     expect((await api('/api/transactions')).status).toBe(200)
   })
 
@@ -195,5 +195,63 @@ describe('restore', () => {
     for (const name of ['..%2Faerarium.json', '%2E%2E%2F%2E%2E%2Fetc%2Fpasswd', 'aerarium-2026-12-01.json']) {
       expect((await api(`/api/backups/${name}`)).status).toBe(404)
     }
+  })
+})
+
+describe('recurring transactions', () => {
+  // Ends in the past, so the outcome doesn't depend on today's date
+  const rent = {
+    label: 'Rent', amount: 800, type: 'expense', categories: ['Housing'],
+    frequency: 'monthly', interval: 1, startDate: '2025-01-31', endDate: '2025-04-30',
+  }
+  const stored = () => JSON.parse(readFile())
+  const fromRule = (id: string) => stored().transactions.filter((t: { recurringId?: string }) => t.recurringId === id)
+
+  it('creates the occurrences already due as soon as the rule is saved', async () => {
+    const res = await send('POST', '/api/recurring', rent)
+    expect(res.status).toBe(201)
+    const { rule, created } = await json(res)
+    expect(created).toBe(4)
+    expect(fromRule(rule.id).map((t: { date: string }) => t.date)).toEqual(['2025-01-31', '2025-02-28', '2025-03-31', '2025-04-30'])
+    expect(stored().recurring[0].lastCreated).toBe('2025-04-30')
+  })
+
+  it('creates nothing for a rule that starts in the future', async () => {
+    const { created } = await json(await send('POST', '/api/recurring', { ...rent, startDate: '2099-01-01', endDate: '' }))
+    expect(created).toBe(0)
+  })
+
+  it('does not bring back an occurrence you deleted', async () => {
+    const { rule } = await json(await send('POST', '/api/recurring', rent))
+    const feb = fromRule(rule.id).find((t: { date: string }) => t.date === '2025-02-28')
+    expect((await send('DELETE', `/api/transactions/${feb.id}`)).status).toBe(200)
+    await api('/api/transactions') // loading transactions is when due occurrences are created
+    expect(fromRule(rule.id)).toHaveLength(3)
+  })
+
+  it('applies an edit to future occurrences only', async () => {
+    const { rule } = await json(await send('POST', '/api/recurring', rent))
+    const res = await send('PUT', `/api/recurring/${rule.id}`, { amount: 850, endDate: '2025-06-30' })
+    expect((await json(res)).created).toBe(2)
+    const amounts = fromRule(rule.id).map((t: { date: string; amount: number }) => `${t.date} ${t.amount}`)
+    expect(amounts).toEqual(['2025-01-31 800', '2025-02-28 800', '2025-03-31 800', '2025-04-30 800', '2025-05-31 850', '2025-06-30 850'])
+  })
+
+  it('creates nothing while paused', async () => {
+    const res = await send('POST', '/api/recurring', { ...rent, paused: true })
+    expect((await json(res)).created).toBe(0)
+  })
+
+  it('keeps the created transactions when the rule is deleted, unlinked', async () => {
+    const { rule } = await json(await send('POST', '/api/recurring', rent))
+    expect((await send('DELETE', `/api/recurring/${rule.id}`)).status).toBe(200)
+    expect(fromRule(rule.id)).toHaveLength(0)
+    expect(stored().transactions.filter((t: { label: string }) => t.label === 'Rent')).toHaveLength(4)
+  })
+
+  it('validates rules', async () => {
+    const res = await send('POST', '/api/recurring', { ...rent, interval: 0, endDate: '2024-01-01' })
+    expect(res.status).toBe(400)
+    expect((await json(res)).error).toMatch(/interval/)
   })
 })

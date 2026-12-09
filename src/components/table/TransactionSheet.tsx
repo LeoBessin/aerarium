@@ -6,7 +6,7 @@ import { Label } from '@/components/ui/label'
 import { CategoryChips } from '@/components/ui/category-chips'
 import { cn, isoToday, formatCurrency, latestByLabel, suggestCategories } from '@/lib/utils'
 import { roundCents } from '@/lib/money'
-import type { Transaction } from '@/types'
+import type { RecurringFrequency, Transaction } from '@/types'
 
 interface Props {
   open: boolean
@@ -14,7 +14,8 @@ interface Props {
   transaction: Transaction | null
   allTransactions: Transaction[]
   currency: string
-  onSave: (data: Omit<Transaction, 'id'>) => Promise<void>
+  /** `repeat`: also repeat it on this schedule from its date (new transactions only). */
+  onSave: (data: Omit<Transaction, 'id'>, repeat?: RecurringFrequency) => Promise<void>
 }
 
 export function TransactionSheet({ open, onOpenChange, transaction, allTransactions, currency, onSave }: Props) {
@@ -25,6 +26,7 @@ export function TransactionSheet({ open, onOpenChange, transaction, allTransacti
   const [categories, setCategories] = useState<string[]>([])
   const [catInput, setCatInput] = useState('')
   const [saving, setSaving] = useState(false)
+  const [repeat, setRepeat] = useState<RecurringFrequency | 'never'>('never')
   const [error, setError] = useState<string | null>(null)
 
   const suggestedCategories = useMemo(() => suggestCategories(allTransactions), [allTransactions])
@@ -65,6 +67,7 @@ export function TransactionSheet({ open, onOpenChange, transaction, allTransacti
     setCatInput('')
     setActiveIndex(-1)
     setError(null)
+    setRepeat('never')
     typeTouched.current = false
   }, [transaction, open])
 
@@ -113,7 +116,10 @@ export function TransactionSheet({ open, onOpenChange, transaction, allTransacti
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return setError('Pick a date.')
     setSaving(true)
     try {
-      await onSave({ label: label.trim(), amount: roundCents(value), type, date, categories })
+      await onSave(
+        { label: label.trim(), amount: roundCents(value), type, date, categories },
+        repeat === 'never' ? undefined : repeat,
+      )
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save the transaction.')
     } finally {
@@ -266,6 +272,29 @@ export function TransactionSheet({ open, onOpenChange, transaction, allTransacti
               required
             />
           </div>
+
+          {/* Repeat: new transactions only; existing rules are edited on the Recurring page */}
+          {!transaction && (
+            <div className="space-y-1.5">
+              <Label htmlFor="repeat">Repeats</Label>
+              <select
+                id="repeat"
+                value={repeat}
+                onChange={e => setRepeat(e.target.value as RecurringFrequency | 'never')}
+                className="flex h-8 w-full rounded-md border border-border bg-surface-overlay px-2 text-sm text-text-primary focus:outline-none focus:ring-1 focus:ring-accent"
+              >
+                <option value="never">Doesn't repeat</option>
+                <option value="weekly">Every week</option>
+                <option value="monthly">Every month</option>
+                <option value="yearly">Every year</option>
+              </select>
+              {repeat !== 'never' && (
+                <p className="text-2xs text-text-muted">
+                  Added automatically on each date from this one. Change the schedule later under Recurring.
+                </p>
+              )}
+            </div>
+          )}
 
           {/* Categories */}
           <div className="space-y-1.5">

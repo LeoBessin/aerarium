@@ -11,6 +11,34 @@ export interface Transaction {
   date: string // ISO 8601
   /** Bank reference of an imported transaction, used to skip it on re-import. */
   importRef?: string
+  /** The recurring rule that created this transaction, if any. */
+  recurringId?: string
+}
+
+export type RecurringFrequency = 'weekly' | 'monthly' | 'yearly'
+
+/**
+ * A transaction that repeats. The server creates each occurrence as a normal
+ * transaction once its date has come (see server/src/recurring.ts); after
+ * that it's yours to edit or delete like any other.
+ */
+export interface RecurringRule {
+  id: string
+  label: string
+  amount: number
+  type: TransactionType
+  categories: string[]
+  frequency: RecurringFrequency
+  /** Every `interval` weeks/months/years (1 = every one). */
+  interval: number
+  /** First occurrence, yyyy-mm-dd. Later ones are counted from it. */
+  startDate: string
+  /** No occurrence after this date, if set. */
+  endDate?: string
+  paused?: boolean
+  /** Date of the last occurrence created: later ones only are created, so
+   *  deleting a created transaction doesn't bring it back. */
+  lastCreated?: string
 }
 
 /** Learned mapping from a bank statement label to how the user files it. */
@@ -79,4 +107,5 @@ export interface AerariumData {
   dashboard: DashboardCard[]
   settings: Settings
   importRules: ImportRule[]
+  recurring: RecurringRule[]
 }

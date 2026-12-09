@@ -3,6 +3,7 @@ import { useSettings } from '@/hooks/useSettings'
 import { useBudgets } from '@/hooks/useBudgets'
 import { useTransactions } from '@/hooks/useTransactions'
 import { usePeriods } from '@/hooks/usePeriods'
+import { useRecurring } from '@/hooks/useRecurring'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -102,6 +103,7 @@ export default function SettingsPage() {
   const { budgets, create, update: updateBudget, remove } = useBudgets()
   const { transactions } = useTransactions()
   const { periods } = usePeriods()
+  const { rules: recurring } = useRecurring()
   const [backups, setBackups] = useState<BackupInfo[]>([])
   const [pendingRestore, setPendingRestore] = useState<PendingRestore | null>(null)
   const [newCategory, setNewCategory] = useState('')
@@ -411,6 +413,7 @@ export default function SettingsPage() {
                     ['Periods', periods.length, pendingRestore.data.periods.length],
                     ['Budgets', budgets.length, pendingRestore.data.budgets.length],
                     ['Import rules', rules.length, pendingRestore.data.importRules.length],
+                    ['Recurring', recurring.length, pendingRestore.data.recurring.length],
                   ] as const).map(([what, now, after]) => (
                     <tr key={what} className="border-t border-border">
                       <td className="py-1">{what}</td>

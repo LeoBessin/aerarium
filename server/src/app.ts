@@ -9,6 +9,7 @@ import dashboardRouter from './routes/dashboard.js'
 import settingsRouter from './routes/settings.js'
 import importsRouter from './routes/imports.js'
 import backupsRouter from './routes/backups.js'
+import recurringRouter from './routes/recurring.js'
 import authRouter, { isValidSession, COOKIE_NAME } from './routes/auth.js'
 import { errorHandler } from './validate.js'
 import { STATIC_DIR } from './paths.js'
@@ -68,6 +69,7 @@ export function createApp() {
   app.use('/api/settings', settingsRouter)
   app.use('/api/imports', importsRouter)
   app.use('/api/backups', backupsRouter)
+  app.use('/api/recurring', recurringRouter)
   // An unknown API path is an error, not the app's HTML page
   app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }))
 

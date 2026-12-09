@@ -4,6 +4,7 @@ import { AppLayout } from '@/components/layout/AppLayout'
 import DashboardPage from '@/pages/DashboardPage'
 import TransactionsPage from '@/pages/TransactionsPage'
 import CalendarPage from '@/pages/CalendarPage'
+import RecurringPage from '@/pages/RecurringPage'
 import SettingsPage from '@/pages/SettingsPage'
 import ImportPage from '@/pages/ImportPage'
 import { LockScreen } from '@/components/auth/LockScreen'
@@ -43,6 +44,7 @@ export default function App() {
               <Route path="/transactions" element={<TransactionsPage />} />
               <Route path="/transactions/import" element={<ImportPage />} />
               <Route path="/calendar" element={<CalendarPage />} />
+              <Route path="/recurring" element={<RecurringPage />} />
               <Route path="/settings" element={<SettingsPage />} />
             </Route>
           </Routes>

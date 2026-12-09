@@ -45,6 +45,7 @@ export const transactionInput = z.object({
   date: isoDate,
   categories,
   importRef: z.string().min(1).max(300).optional(),
+  recurringId: z.string().min(1).max(100).optional(),
 })
 
 const periodFields = z.object({
@@ -54,9 +55,9 @@ const periodFields = z.object({
   endDate: isoDate,
 })
 
-/** A period can't end before it starts: every per-day figure would divide by a negative span. */
-function endNotBeforeStart<T extends z.ZodType<{ startDate: string; endDate: string }>>(schema: T) {
-  return schema.refine(p => p.endDate >= p.startDate, {
+/** A period or rule can't end before it starts (a period's per-day figures would divide by a negative span). */
+function endNotBeforeStart<T extends z.ZodType<{ startDate: string; endDate?: string | undefined }>>(schema: T) {
+  return schema.refine(p => !p.endDate || p.endDate >= p.startDate, {
     message: 'must not be before the start date',
     path: ['endDate'],
   })
@@ -121,6 +122,22 @@ export const dashboardCard = z.object({
 
 export const dashboardInput = z.array(dashboardCard).max(100)
 
+/** A recurring rule as sent by the client; the server owns id and lastCreated. */
+export const recurringInput = endNotBeforeStart(
+  z.object({
+    label: text(200),
+    amount: money,
+    type: z.enum(['income', 'expense']),
+    categories,
+    frequency: z.enum(['weekly', 'monthly', 'yearly']),
+    interval: z.number().int().min(1).max(52),
+    startDate: isoDate,
+    // An empty end date from a cleared input means "no end"
+    endDate: z.preprocess(v => (v === '' || v === null ? undefined : v), isoDate.optional()),
+    paused: z.boolean().optional(),
+  }),
+)
+
 export const importRuleInput = z.object({
   key: z.string().trim().min(1).max(300),
   label: text(200),
@@ -153,6 +170,10 @@ export const aerariumData = z.object({
   settings: settingsInput,
   // Older exports predate CSV import
   importRules: z.array(importRuleInput.extend({ id })).superRefine(uniqueIds).default([]),
+  recurring: z
+    .array(recurringInput.safeExtend({ id, lastCreated: isoDate.optional() }))
+    .superRefine(uniqueIds)
+    .default([]),
 }) satisfies z.ZodType<AerariumData, unknown>
 
 /** One readable line per problem, with where it is: "transactions[3].amount: must be above zero". */

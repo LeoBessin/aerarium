@@ -1,6 +1,6 @@
 import { useState, useMemo, useEffect } from 'react'
 import {
-  Plus, Trash2, ArrowUpDown, ArrowUp, ArrowDown, Search, FileUp, Download, Tags, X, Star,
+  Plus, Trash2, ArrowUpDown, ArrowUp, ArrowDown, Search, FileUp, Download, Tags, X, Star, Repeat,
 } from 'lucide-react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useTransactions } from '@/hooks/useTransactions'
@@ -18,6 +18,9 @@ import {
   DATE_PRESETS, NO_FILTERS, applyFilters, filtersFromParams, filtersToParams, isFiltered,
   matchingPreset, presetRange, toCsv, totals, type DatePreset, type TxFilters,
 } from '@/lib/transactionFilters'
+import { api } from '@/lib/api'
+import { notify } from '@/lib/toast'
+import { describeSchedule, upcoming } from '@/lib/recurring'
 import type { Transaction } from '@/types'
 
 type SortKey = 'date' | 'label' | 'amount' | 'type'
@@ -366,7 +369,16 @@ export function TransactionTable() {
                     aria-label={`Select ${tx.label}`}
                   />
                 </td>
-                <td className="px-4 py-2.5 font-medium text-text-primary">{tx.label}</td>
+                <td className="px-4 py-2.5 font-medium text-text-primary">
+                  <span className="inline-flex items-center gap-1.5">
+                    {tx.label}
+                    {tx.recurringId && (
+                      <Repeat className="h-3 w-3 text-text-muted shrink-0" aria-label="Added by a recurring rule">
+                        <title>Added by a recurring rule</title>
+                      </Repeat>
+                    )}
+                  </span>
+                </td>
                 <td className="px-4 py-2.5 font-mono font-medium tabular-nums">
                   <span className={tx.type === 'income' ? 'text-income' : 'text-expense'}>
                     {tx.type === 'income' ? '+' : '-'}{money(tx.amount)}
@@ -437,9 +449,15 @@ export function TransactionTable() {
         transaction={editing}
         allTransactions={transactions}
         currency={settings.currency}
-        onSave={async (data) => {
+        onSave={async (data, repeat) => {
           if (editing) await update(editing.id, data)
-          else await create(data)
+          else if (repeat) {
+            // The rule creates this first occurrence itself when its date has come
+            const { rule } = await api.recurring.create({ ...data, frequency: repeat, interval: 1, startDate: data.date })
+            await reload()
+            const next = upcoming(rule)
+            notify({ title: `${describeSchedule(rule)}.${next ? ` Next: ${formatDate(next)}.` : ''}` })
+          } else await create(data)
           setSheetOpen(false)
         }}
       />

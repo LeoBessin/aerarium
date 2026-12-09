@@ -1,5 +1,5 @@
 import { NavLink } from 'react-router-dom'
-import { LayoutDashboard, List, Calendar, Settings, Coins, LogOut, Sun, Moon, Monitor } from 'lucide-react'
+import { LayoutDashboard, List, Calendar, Settings, Coins, LogOut, Sun, Moon, Monitor, Repeat } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { api } from '@/lib/api'
 import { useTheme } from '@/hooks/useTheme'
@@ -10,6 +10,7 @@ const THEME_LABEL = { dark: 'Dark theme', light: 'Light theme', system: 'System 
 const nav = [
   { to: '/', icon: LayoutDashboard, label: 'Dashboard' },
   { to: '/transactions', icon: List, label: 'Transactions' },
+  { to: '/recurring', icon: Repeat, label: 'Recurring' },
   { to: '/calendar', icon: Calendar, label: 'Calendar' },
 ]
 

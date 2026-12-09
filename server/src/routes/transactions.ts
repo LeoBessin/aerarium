@@ -3,11 +3,16 @@ import { readData, writeData } from '../store.js'
 import { v4 as uuid } from 'uuid'
 import { bulkDeleteInput, transactionInput } from '../../../src/lib/schemas.js'
 import { parse } from '../validate.js'
+import { catchUpRecurring } from '../recurring.js'
 
 const router = Router()
 
 router.get('/', (_req, res) => {
   const data = readData()
+  // Recurring transactions appear once their date has come. Checked here, where
+  // every page that shows transactions loads them; nothing is written unless
+  // something was due.
+  if (catchUpRecurring(data).length) writeData(data)
   res.json(data.transactions)
 })
 

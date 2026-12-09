@@ -6,7 +6,11 @@ import type {
   Settings,
   AerariumData,
   ImportRule,
+  RecurringRule,
 } from '@/types'
+
+/** A recurring rule as the client edits it: the server sets id and lastCreated. */
+export type RecurringInput = Omit<RecurringRule, 'id' | 'lastCreated'>
 
 const BASE = '/api'
 
@@ -111,6 +115,16 @@ export const api = {
     /** Replaces everything; the server keeps a copy of the current data first. */
     import: (data: AerariumData) =>
       req<{ ok: boolean; backup: string | null }>('/settings/import', { method: 'POST', body: JSON.stringify(data) }),
+  },
+  recurring: {
+    list: () => req<RecurringRule[]>('/recurring'),
+    /** `created`: occurrences already due, created at once. */
+    create: (rule: RecurringInput) =>
+      req<{ rule: RecurringRule; created: number }>('/recurring', { method: 'POST', body: JSON.stringify(rule) }),
+    update: (id: string, rule: Partial<RecurringInput>) =>
+      req<{ rule: RecurringRule; created: number }>(`/recurring/${id}`, { method: 'PUT', body: JSON.stringify(rule) }),
+    delete: (id: string) =>
+      req<{ deleted: number }>(`/recurring/${id}`, { method: 'DELETE' }),
   },
   backups: {
     list: () => req<BackupInfo[]>('/backups'),
