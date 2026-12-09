@@ -10,6 +10,15 @@ import type {
 
 const BASE = '/api'
 
+/** An automatic copy of the data file (see server/src/store.ts). */
+export interface BackupInfo {
+  name: string
+  /** daily: before the first change of a day. pre-restore: before a restore replaced everything. */
+  kind: 'daily' | 'pre-restore'
+  size: number
+  modifiedAt: string
+}
+
 export class AuthError extends Error {}
 
 /** Fired when the server rejects the session (expired, or the server restarted
@@ -99,7 +108,14 @@ export const api = {
     // Through send(), so an expired session locks the app instead of downloading
     // the 401 error body as aerarium.json
     export: async () => (await send('/settings/export')).blob(),
+    /** Replaces everything; the server keeps a copy of the current data first. */
     import: (data: AerariumData) =>
-      req<{ ok: boolean }>('/settings/import', { method: 'POST', body: JSON.stringify(data) }),
+      req<{ ok: boolean; backup: string | null }>('/settings/import', { method: 'POST', body: JSON.stringify(data) }),
+  },
+  backups: {
+    list: () => req<BackupInfo[]>('/backups'),
+    download: async (name: string) => (await send(`/backups/${encodeURIComponent(name)}`)).blob(),
+    restore: (name: string) =>
+      req<{ ok: boolean; backup: string | null }>(`/backups/${encodeURIComponent(name)}/restore`, { method: 'POST' }),
   },
 }

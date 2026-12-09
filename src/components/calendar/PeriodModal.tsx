@@ -4,7 +4,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { cn, isoToday, latestByLabel } from '@/lib/utils'
+import { cn, formatDateShort, isoToday, latestByLabel } from '@/lib/utils'
 import type { Period } from '@/types'
 
 const PRESET_COLORS = [
@@ -29,6 +29,7 @@ export function PeriodModal({ open, onOpenChange, period, allPeriods, defaultSta
   const [startDate, setStartDate] = useState(isoToday())
   const [endDate, setEndDate] = useState(isoToday())
   const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
 
   // Autocomplete state
   const [labelFocused, setLabelFocused] = useState(false)
@@ -66,6 +67,7 @@ export function PeriodModal({ open, onOpenChange, period, allPeriods, defaultSta
       setEndDate(defaultEnd ?? isoToday())
     }
     setActiveIndex(-1)
+    setError(null)
     colorTouched.current = false
   }, [period, defaultStart, defaultEnd, open])
 
@@ -98,11 +100,25 @@ export function PeriodModal({ open, onOpenChange, period, allPeriods, defaultSta
     if (match) applyColor(match)
   }
 
+  const datesInvalid = !startDate || !endDate || endDate < startDate
+
+  // Overlaps are allowed (a trip inside a pay cycle), but spending on the shared
+  // days then counts in both periods' figures, so say so.
+  const overlaps = useMemo(() => {
+    if (datesInvalid) return []
+    return allPeriods.filter(p =>
+      p.id !== period?.id && p.startDate <= endDate && p.endDate >= startDate,
+    )
+  }, [allPeriods, period, startDate, endDate, datesInvalid])
+
   async function handleSave() {
-    if (!label) return
+    if (!label.trim() || datesInvalid) return
     setSaving(true)
+    setError(null)
     try {
-      await onSave({ label, color, startDate, endDate })
+      await onSave({ label: label.trim(), color, startDate, endDate })
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not save the period.')
     } finally {
       setSaving(false)
     }
@@ -231,6 +247,17 @@ export function PeriodModal({ open, onOpenChange, period, allPeriods, defaultSta
             </div>
           </div>
 
+          {datesInvalid && startDate && endDate && (
+            <p role="alert" className="text-xs text-danger">The end date is before the start date.</p>
+          )}
+          {overlaps.length > 0 && (
+            <p className="text-xs text-warning">
+              Overlaps {overlaps.slice(0, 3).map(p => `“${p.label}” (${formatDateShort(p.startDate)} – ${formatDateShort(p.endDate)})`).join(', ')}
+              {overlaps.length > 3 && ` and ${overlaps.length - 3} more`}. Spending on the shared days counts in each.
+            </p>
+          )}
+          {error && <p role="alert" className="text-xs text-danger">{error}</p>}
+
           {/* Preview */}
           <div
             className="chip rounded-md px-3 py-2 text-sm font-medium"
@@ -248,7 +275,7 @@ export function PeriodModal({ open, onOpenChange, period, allPeriods, defaultSta
             </Button>
           )}
           <Button variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
-          <Button onClick={handleSave} disabled={saving || !label}>
+          <Button onClick={handleSave} disabled={saving || !label.trim() || datesInvalid}>
             {saving ? 'Saving…' : period ? 'Save changes' : 'Create period'}
           </Button>
         </DialogFooter>

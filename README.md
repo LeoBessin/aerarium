@@ -17,9 +17,10 @@ A self-hosted personal finance tracker. Track transactions, define periods, buil
   - **Top Category per Period** — per-day average per category, one tab per period
   - **Category Breakdown** — transaction totals by label within each category, one tab per category
 - **Monthly budgets** — set spending caps per category
-- **Password protection** — single master password via environment variable, session cookie with 24h TTL
+- **Password protection** — single master password via environment variable, session cookie with 24h TTL. Repeated wrong passwords lock the client IP out for increasing periods (1 minute, doubling up to 1 hour).
 - **Bank CSV import** — upload your bank's CSV export from the Transactions page. Each merchant is matched to your existing labels and categories (or the bank's own category as a fallback), likely duplicates of manual entries are unchecked, and internal transfers are skipped. Your corrections are saved as rules, so the next import is classified automatically and re-importing the same file adds nothing.
-- **Import / Export** — full data backup and restore as JSON from the Settings page
+- **Import / Export** — full data backup and restore as JSON from the Settings page. A file is checked record by record before anything is replaced, and you see what will change first.
+- **Automatic backups** — a copy of your data before the first change of each day (last 30 kept) and before every restore, listed and restorable from Settings.
 
 ---
 
@@ -31,12 +32,10 @@ A self-hosted personal finance tracker. Track transactions, define periods, buil
 | Styling | Tailwind CSS, Radix UI primitives |
 | Charts | Recharts |
 | Backend | Express (Node.js), TypeScript |
-| Data | Single `data/aerarium.json` file |
+| Data | Single `data/aerarium.json` file, written atomically, validated with zod |
 | Auth | `HttpOnly` session cookie, in-memory store |
 
 ---
-
-## Getting started (local dev)
 
 ## Docker (recommended for self-hosting)
 
@@ -54,9 +53,11 @@ cp .env.example .env   # then set AERARIUM_PASSWORD
 docker compose up -d
 ```
 
-The app is available at [http://localhost:3001](http://localhost:3001).
+The app is available at [http://localhost:3001](http://localhost:3001). The port is bound to `127.0.0.1` only: to use it from another machine, put a reverse proxy with HTTPS in front (see [Nginx reverse proxy](#4-nginx-reverse-proxy)), or remove `127.0.0.1:` from `docker-compose.yml` to expose it on your network over plain HTTP.
 
-Data is persisted in a named Docker volume (`aerarium-data`). To back up, use the **Export** button in Settings, or:
+The container runs as the unprivileged `node` user. Volumes created by earlier versions (which ran as root) are taken over automatically on start.
+
+Data is persisted in a named Docker volume (`aerarium-data`), with automatic backups in its `backups/` folder. To back up, use the **Export** button in Settings, or:
 
 ```bash
 docker run --rm -v aerarium_aerarium-data:/data -v $(pwd):/out alpine \
@@ -72,9 +73,11 @@ docker compose up -d --build
 
 ---
 
+## Getting started (local dev)
+
 ### Prerequisites
 
-- Node.js 18+
+- Node.js 20+
 - npm 9+
 
 ### Installation
@@ -106,40 +109,36 @@ npm run dev
 - Frontend: [http://localhost:5173](http://localhost:5173)
 - API: [http://localhost:3001](http://localhost:3001)
 
+### Tests
+
+```bash
+npm test           # run once
+npm run test:watch
+npm run typecheck  # client, server and tests
+```
+
+The tests cover the dashboard card calculations (`src/lib/metrics.ts`), bank CSV parsing and duplicate detection (`src/lib/bankImport.ts`), the validation schemas, and the API itself: login lockout, validation, damaged data files, backups and restore. The API tests run against a temporary data file, never `data/aerarium.json`.
+
 ---
 
 ## Deployment (VPS)
 
-### 1. Build the frontend
+### 1. Build
 
 ```bash
+npm ci
 npm run build
 ```
 
-This outputs static files to `dist/`.
+This builds the frontend to `dist/` and compiles the server to `dist-server/`. The server serves the frontend itself.
 
-### 2. Serve with Express
-
-The Express server is the API backend. To also serve the built frontend, add this to `server/src/index.ts` (after the API routes):
-
-```ts
-import path from 'path'
-app.use(express.static(path.resolve('dist')))
-app.get('*', (_req, res) => res.sendFile(path.resolve('dist/index.html')))
-```
-
-Then start the server:
+### 2. Run
 
 ```bash
-AERARIUM_PASSWORD=yourpassword node --loader tsx server/src/index.ts
+AERARIUM_PASSWORD=yourpassword HOST=127.0.0.1 npm start
 ```
 
-Or compile first:
-
-```bash
-npx tsc -p tsconfig.server.json
-AERARIUM_PASSWORD=yourpassword node dist-server/index.js
-```
+`HOST=127.0.0.1` keeps the plain-HTTP port off the network; nginx (below) reaches it locally.
 
 ### 3. systemd unit
 
@@ -153,16 +152,22 @@ After=network.target
 [Service]
 Type=simple
 WorkingDirectory=/opt/aerarium
-ExecStart=/usr/bin/node dist-server/index.js
+ExecStart=/usr/bin/node dist-server/server/src/index.js
 Restart=on-failure
 Environment=NODE_ENV=production
+Environment=HOST=127.0.0.1
 EnvironmentFile=/opt/aerarium/.env
+User=aerarium
 
 [Install]
 WantedBy=multi-user.target
 ```
 
+The service runs as its own unprivileged user, which needs to own the data folder:
+
 ```bash
+sudo useradd --system --home /opt/aerarium --shell /usr/sbin/nologin aerarium
+sudo mkdir -p /opt/aerarium/data && sudo chown -R aerarium: /opt/aerarium/data
 sudo systemctl enable --now aerarium
 ```
 
@@ -185,10 +190,13 @@ server {
     location / {
         proxy_pass http://127.0.0.1:3001;
         proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
     }
 }
 ```
+
+`X-Forwarded-For` lets the login lockout see each visitor's own address (otherwise every visitor shares nginx's address, and one person guessing passwords locks everyone out). `X-Forwarded-Proto` marks the session cookie `Secure` when the site is served over HTTPS. These headers are only trusted from loopback and private networks; see `TRUST_PROXY` below.
 
 ---
 
@@ -198,17 +206,24 @@ server {
 |---|---|---|
 | `AERARIUM_PASSWORD` | Yes | Master password for the lock screen. The server refuses to start without it. |
 | `PORT` | No | Port the server listens on. Defaults to `3001`. |
-| `CORS_ORIGIN` | No | Allowed CORS origin. Defaults to `http://localhost:5173`. Not needed in production (same-origin). |
+| `HOST` | No | Interface to listen on. Defaults to `0.0.0.0` (needed in Docker). Use `127.0.0.1` on a bare host behind a reverse proxy. |
+| `AERARIUM_DATA_FILE` | No | Data file, relative to the project folder or absolute. Defaults to `data/aerarium.json`. Backups go in a `backups/` folder next to it. |
+| `TRUST_PROXY` | No | Proxies allowed to set `X-Forwarded-For`/`-Proto` ([Express "trust proxy"](https://expressjs.com/en/guide/behind-proxies.html) syntax). Defaults to `loopback, linklocal, uniquelocal`: nginx on the same host or in front of Docker. |
+| `CORS_ORIGIN` | No | Enables CORS for this origin. Off by default: the dev server proxies `/api`, so both dev and production are same-origin. |
 
 ---
 
 ## Data
 
-All data is stored in `data/aerarium.json`. This file is created automatically on first run and is excluded from version control via `.gitignore`.
+All data is stored in `data/aerarium.json`. This file is created automatically on first run and is excluded from version control via `.gitignore`. Every save writes a temporary file and renames it over the old one, so a crash or a full disk never leaves a half-written file.
 
-**To back up your data**, copy `data/aerarium.json` somewhere safe, or use the **Export** button in Settings.
+If the file can't be read (invalid JSON, wrong structure), the server refuses to read or change it rather than starting from empty data, and the app says so. Restore a backup from **Settings → Backups**, or fix the file by hand.
 
-**To restore**, use the **Import** button in Settings and select a previously exported file. The page reloads automatically after a successful import.
+**Automatic backups** are kept in `data/backups/`: one copy before the first change of each day (the last 30) and one before every restore (the last 10). Settings lists them, with download and restore buttons.
+
+**To back up your data** elsewhere, copy `data/aerarium.json` (or the `backups/` folder) somewhere safe, or use the **Export** button in Settings.
+
+**To restore**, use the **Import** button in Settings and select a previously exported file. The file is checked first; you then see how many records it holds compared with now, and confirm. Your current data is saved under Backups before being replaced.
 
 ---
 

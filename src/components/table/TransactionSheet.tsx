@@ -6,6 +6,7 @@ import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Badge } from '@/components/ui/badge'
 import { cn, isoToday, categoryColor, formatCurrency, latestByLabel, suggestCategories } from '@/lib/utils'
+import { roundCents } from '@/lib/money'
 import type { Transaction } from '@/types'
 
 interface Props {
@@ -117,7 +118,7 @@ export function TransactionSheet({ open, onOpenChange, transaction, allTransacti
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return setError('Pick a date.')
     setSaving(true)
     try {
-      await onSave({ label: label.trim(), amount: Math.round(value * 100) / 100, type, date, categories })
+      await onSave({ label: label.trim(), amount: roundCents(value), type, date, categories })
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save the transaction.')
     } finally {

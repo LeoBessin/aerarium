@@ -4,3 +4,5 @@ dist-server/
 data/
 .env
 .git/
+.claude/
+coverage/

@@ -2,22 +2,49 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSettings } from '@/hooks/useSettings'
 import { useBudgets } from '@/hooks/useBudgets'
 import { useTransactions } from '@/hooks/useTransactions'
+import { usePeriods } from '@/hooks/usePeriods'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Trash2, Plus, Download, Upload } from 'lucide-react'
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Trash2, Plus, Download, Upload, RotateCcw } from 'lucide-react'
 import { categoryColor, suggestCategories } from '@/lib/utils'
-import { api } from '@/lib/api'
+import { api, type BackupInfo } from '@/lib/api'
+import { aerariumData, describeIssues } from '@/lib/schemas'
+import { roundCents } from '@/lib/money'
 import { deleteWithUndo, errorMessage, isPendingDelete, notify } from '@/lib/toast'
 import type { AerariumData, Budget, ImportRule } from '@/types'
 
 const CURRENCIES = ['EUR', 'USD', 'GBP', 'JPY', 'CHF', 'CAD', 'AUD']
 
+function saveBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  a.click()
+  // Revoking right after click() can cancel the download in some browsers
+  setTimeout(() => URL.revokeObjectURL(url), 10_000)
+}
+
+function describeBackup(b: BackupInfo): string {
+  const when = new Date(b.modifiedAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+  return b.kind === 'daily' ? `Backup from ${when}` : `Copy taken before the restore of ${when}`
+}
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
+
+interface PendingRestore {
+  label: string
+  data: AerariumData
+  run: () => Promise<unknown>
+}
+
 /** A budget amount from an input: a finite number above zero, in cents. */
 function parseBudgetAmount(raw: string): number | null {
   const n = Number(raw)
-  return raw.trim() && Number.isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : null
+  return raw.trim() && Number.isFinite(n) && n > 0 ? roundCents(n) : null
 }
 
 /**
@@ -74,12 +101,17 @@ export default function SettingsPage() {
   const { settings, update } = useSettings()
   const { budgets, create, update: updateBudget, remove } = useBudgets()
   const { transactions } = useTransactions()
+  const { periods } = usePeriods()
+  const [backups, setBackups] = useState<BackupInfo[]>([])
+  const [pendingRestore, setPendingRestore] = useState<PendingRestore | null>(null)
   const [newCategory, setNewCategory] = useState('')
   const [newAmount, setNewAmount] = useState('')
   const [importing, setImporting] = useState(false)
   const [importError, setImportError] = useState<string | null>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   const [rules, setRules] = useState<ImportRule[]>([])
+
+  useEffect(() => { api.backups.list().then(setBackups).catch(() => {}) }, [])
 
   useEffect(() => {
     api.imports.rules()
@@ -98,19 +130,11 @@ export default function SettingsPage() {
   }
 
   async function handleExport() {
-    let blob: Blob
     try {
-      blob = await api.settings.export()
+      saveBlob(await api.settings.export(), 'aerarium.json')
     } catch (e) {
       notify({ title: `Export failed: ${errorMessage(e, 'server error')}`, variant: 'error' })
-      return
     }
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = 'aerarium.json'
-    a.click()
-    URL.revokeObjectURL(url)
   }
 
   function handleImportClick() {
@@ -118,24 +142,60 @@ export default function SettingsPage() {
     fileRef.current?.click()
   }
 
+  /** Check a backup file with the server's own schema, so problems show before anything is sent. */
+  function checkBackup(text: string): AerariumData {
+    let json: unknown
+    try {
+      json = JSON.parse(text)
+    } catch {
+      throw new Error('This file is not valid JSON.')
+    }
+    const result = aerariumData.safeParse(json)
+    if (!result.success) throw new Error(`This file can't be restored: ${describeIssues(result.error)}`)
+    return result.data
+  }
+
   async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]
+    e.target.value = ''
     if (!file) return
-    setImporting(true)
     setImportError(null)
     try {
-      const text = await file.text()
-      const data = JSON.parse(text) as AerariumData
-      const required = ['transactions', 'periods', 'budgets', 'dashboard', 'settings']
-      const missing = required.filter(k => !(k in data))
-      if (missing.length) throw new Error(`Missing keys: ${missing.join(', ')}`)
-      await api.settings.import(data)
-      window.location.reload()
+      const data = checkBackup(await file.text())
+      setPendingRestore({ label: file.name, data, run: () => api.settings.import(data) })
     } catch (err) {
       setImportError(err instanceof Error ? err.message : 'Invalid file')
-    } finally {
+    }
+  }
+
+  async function askRestoreBackup(b: BackupInfo) {
+    setImportError(null)
+    try {
+      const data = checkBackup(await (await api.backups.download(b.name)).text())
+      setPendingRestore({ label: describeBackup(b), data, run: () => api.backups.restore(b.name) })
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : 'Could not read that backup')
+    }
+  }
+
+  async function confirmRestore() {
+    if (!pendingRestore) return
+    setImporting(true)
+    try {
+      await pendingRestore.run()
+      window.location.reload()
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : 'Restore failed')
       setImporting(false)
-      if (fileRef.current) fileRef.current.value = ''
+      setPendingRestore(null)
+    }
+  }
+
+  async function downloadBackup(b: BackupInfo) {
+    try {
+      saveBlob(await api.backups.download(b.name), b.name)
+    } catch (e) {
+      notify({ title: `Download failed: ${errorMessage(e, 'server error')}`, variant: 'error' })
     }
   }
 
@@ -274,15 +334,15 @@ export default function SettingsPage() {
         {/* Data */}
         <section className="space-y-3">
           <h2 className="text-xs font-semibold text-text-muted uppercase tracking-wider">Data</h2>
-          <p className="text-xs text-text-muted">Export your full data as a JSON file, or import a previously exported file to restore it.</p>
+          <p className="text-xs text-text-muted">Export your full data as a JSON file, or import a previously exported file to restore it. The file is checked before anything is replaced.</p>
           <div className="flex gap-2">
             <Button variant="outline" size="sm" onClick={handleExport}>
               <Download className="h-3.5 w-3.5" />
               Export
             </Button>
-            <Button variant="outline" size="sm" onClick={handleImportClick} disabled={importing}>
+            <Button variant="outline" size="sm" onClick={handleImportClick}>
               <Upload className="h-3.5 w-3.5" />
-              {importing ? 'Importing…' : 'Import'}
+              Import
             </Button>
             <input
               ref={fileRef}
@@ -293,10 +353,88 @@ export default function SettingsPage() {
             />
           </div>
           {importError && (
-            <p className="text-xs text-danger">{importError}</p>
+            <p role="alert" className="text-xs text-danger">{importError}</p>
+          )}
+        </section>
+
+        {/* Backups */}
+        <section className="space-y-3">
+          <h2 className="text-xs font-semibold text-text-muted uppercase tracking-wider">Backups</h2>
+          <p className="text-xs text-text-muted">
+            Aerarium copies your data before the first change of each day (the last 30 are kept),
+            and before any restore replaces it.
+          </p>
+          {backups.length === 0 ? (
+            <p className="text-xs text-text-disabled">No backups yet — the first one is made the next time you change something.</p>
+          ) : (
+            <div className="max-h-72 overflow-y-auto rounded-md border border-border divide-y divide-border">
+              {backups.map(b => (
+                <div key={b.name} className="flex items-center gap-2 px-3 py-1.5">
+                  <span className="flex-1 min-w-0">
+                    <span className="block text-sm text-text-primary truncate">{describeBackup(b)}</span>
+                    <span className="block text-2xs text-text-muted">{(b.size / 1024).toFixed(0)} KB</span>
+                  </span>
+                  <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => downloadBackup(b)} aria-label={`Download ${describeBackup(b)}`} title="Download">
+                    <Download className="h-3.5 w-3.5" />
+                  </Button>
+                  <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => askRestoreBackup(b)} aria-label={`Restore ${describeBackup(b)}`} title="Restore">
+                    <RotateCcw className="h-3.5 w-3.5" />
+                  </Button>
+                </div>
+              ))}
+            </div>
           )}
         </section>
       </div>
+
+      <Dialog open={!!pendingRestore} onOpenChange={open => { if (!open && !importing) setPendingRestore(null) }}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Replace all your data?</DialogTitle>
+          </DialogHeader>
+          {pendingRestore && (
+            <div className="space-y-3 text-sm text-text-secondary">
+              <p>
+                Everything in Aerarium will be replaced by <span className="text-text-primary">{pendingRestore.label}</span>.
+              </p>
+              <table className="w-full text-xs tabular-nums">
+                <thead>
+                  <tr className="text-text-muted">
+                    <th className="text-left font-medium py-1" />
+                    <th className="text-right font-medium py-1">Now</th>
+                    <th className="text-right font-medium py-1">After</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {([
+                    ['Transactions', transactions.length, pendingRestore.data.transactions.length],
+                    ['Periods', periods.length, pendingRestore.data.periods.length],
+                    ['Budgets', budgets.length, pendingRestore.data.budgets.length],
+                    ['Import rules', rules.length, pendingRestore.data.importRules.length],
+                  ] as const).map(([what, now, after]) => (
+                    <tr key={what} className="border-t border-border">
+                      <td className="py-1">{what}</td>
+                      <td className="py-1 text-right">{now}</td>
+                      <td className={`py-1 text-right ${after < now ? 'text-warning' : 'text-text-primary'}`}>{after}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <p className="text-xs text-text-muted">
+                A copy of your current data is saved under Backups first, so this can be undone by restoring it.
+                {pendingRestore.data.transactions.length < transactions.length &&
+                  ` This file has ${plural(transactions.length - pendingRestore.data.transactions.length, 'fewer transaction')}.`}
+              </p>
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setPendingRestore(null)} disabled={importing}>Cancel</Button>
+            <Button variant="danger" onClick={confirmRestore} disabled={importing}>
+              {importing ? 'Restoring…' : 'Replace my data'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

@@ -1,0 +1,7 @@
+{
+  // Typechecks the server tests, which the build config (tsconfig.server.json) leaves out
+  "extends": "./tsconfig.server.json",
+  "compilerOptions": { "noEmit": true },
+  "include": ["server/src"],
+  "exclude": []
+}

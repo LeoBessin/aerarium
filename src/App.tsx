@@ -8,18 +8,19 @@ import SettingsPage from '@/pages/SettingsPage'
 import ImportPage from '@/pages/ImportPage'
 import { LockScreen } from '@/components/auth/LockScreen'
 import { Toaster } from '@/components/ui/toaster'
-import { api, LOCKED_EVENT } from '@/lib/api'
+import { api, AuthError, LOCKED_EVENT } from '@/lib/api'
 
 export default function App() {
   // null = unknown (checking), false = locked, true = authenticated
   const [authed, setAuthed] = useState<boolean | null>(null)
 
   useEffect(() => {
-    // Probe any protected endpoint to see if we have a valid session.
-    // Any failure (401, server down…) shows the lock screen.
+    // Probe any protected endpoint to see if we have a valid session. Only a
+    // 401 means locked: if the data file is damaged (503) the app must still
+    // open, so Settings → Backups can restore it.
     api.settings.get()
       .then(() => setAuthed(true))
-      .catch(() => setAuthed(false))
+      .catch(err => setAuthed(!(err instanceof AuthError) && !(err instanceof TypeError)))
   }, [])
 
   useEffect(() => {

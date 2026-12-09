@@ -1,6 +1,8 @@
 import { Router } from 'express'
 import { readData, writeData } from '../store.js'
 import { v4 as uuid } from 'uuid'
+import { bulkDeleteInput, transactionInput } from '../../../src/lib/schemas.js'
+import { parse } from '../validate.js'
 
 const router = Router()
 
@@ -10,8 +12,10 @@ router.get('/', (_req, res) => {
 })
 
 router.post('/', (req, res) => {
+  const input = parse(transactionInput, req.body, res)
+  if (!input) return
   const data = readData()
-  const tx = { ...req.body, id: uuid() }
+  const tx = { ...input, id: uuid() }
   data.transactions.push(tx)
   writeData(data)
   res.status(201).json(tx)
@@ -21,17 +25,24 @@ router.put('/:id', (req, res) => {
   const data = readData()
   const idx = data.transactions.findIndex(t => t.id === req.params.id)
   if (idx === -1) return res.status(404).json({ error: 'Not found' })
-  data.transactions[idx] = { ...data.transactions[idx], ...req.body, id: req.params.id }
+  // Validate the record as it will be stored, so a partial update can't leave it invalid
+  const { id: _ignored, ...current } = data.transactions[idx]
+  const input = parse(transactionInput, { ...current, ...req.body }, res)
+  if (!input) return
+  data.transactions[idx] = { ...input, id: req.params.id }
   writeData(data)
   res.json(data.transactions[idx])
 })
 
 router.delete('/', (req, res) => {
+  const input = parse(bulkDeleteInput, req.body, res)
+  if (!input) return
   const data = readData()
-  const ids: string[] = req.body.ids
-  data.transactions = data.transactions.filter(t => !ids.includes(t.id))
+  const ids = new Set(input.ids)
+  const before = data.transactions.length
+  data.transactions = data.transactions.filter(t => !ids.has(t.id))
   writeData(data)
-  res.json({ deleted: ids.length })
+  res.json({ deleted: before - data.transactions.length })
 })
 
 router.delete('/:id', (req, res) => {
