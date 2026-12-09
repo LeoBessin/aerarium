@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { useLocation } from 'react-router-dom'
 import { useSettings } from '@/hooks/useSettings'
 import { useBudgets } from '@/hooks/useBudgets'
 import { useTransactions } from '@/hooks/useTransactions'
@@ -20,6 +21,9 @@ import { aerariumData, describeIssues } from '@/lib/schemas'
 import { roundCents } from '@/lib/money'
 import { deleteWithUndo, errorMessage, isPendingDelete, notify } from '@/lib/toast'
 import type { AerariumData, Budget, ImportRule } from '@/types'
+import { ProfileSection } from '@/components/users/ProfileSection'
+import { UsersSection } from '@/components/users/UsersSection'
+import { useCurrentUser } from '@/hooks/useCurrentUser'
 
 const CURRENCIES = ['EUR', 'USD', 'GBP', 'JPY', 'CHF', 'CAD', 'AUD']
 
@@ -142,6 +146,8 @@ function BudgetRow({ budget, status, currency, onSave, onDelete }: {
 }
 
 export default function SettingsPage() {
+  const { user } = useCurrentUser()
+  const { hash } = useLocation()
   const { settings, update } = useSettings()
   const { budgets, create, update: updateBudget, remove } = useBudgets()
   const { transactions } = useTransactions()
@@ -159,6 +165,19 @@ export default function SettingsPage() {
   const [rules, setRules] = useState<ImportRule[]>([])
 
   useEffect(() => { api.backups.list().then(setBackups).catch(() => {}) }, [])
+
+  // The user menu links to #profile and #users
+  useEffect(() => {
+    if (!hash) return
+    // Scroll this page's own list only: scrollIntoView would also nudge the
+    // fixed app shell around it
+    const id = requestAnimationFrame(() => {
+      const target = document.getElementById(hash.slice(1))
+      const list = target?.closest('[data-settings-scroll]')
+      if (target && list) list.scrollTop += target.getBoundingClientRect().top - list.getBoundingClientRect().top - 16
+    })
+    return () => cancelAnimationFrame(id)
+  }, [hash])
 
   useEffect(() => {
     api.imports.rules()
@@ -280,7 +299,10 @@ export default function SettingsPage() {
         <h1 className="text-sm font-semibold text-text-primary">Settings</h1>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-8 max-w-lg w-full">
+      <div data-settings-scroll className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-8 max-w-lg w-full">
+        <ProfileSection />
+        {user.role === 'admin' && <UsersSection />}
+
         {/* Currency */}
         <section className="space-y-3">
           <h2 className="text-xs font-semibold text-text-muted uppercase tracking-wider">General</h2>
@@ -405,7 +427,7 @@ export default function SettingsPage() {
         {/* Data */}
         <section className="space-y-3">
           <h2 className="text-xs font-semibold text-text-muted uppercase tracking-wider">Data</h2>
-          <p className="text-xs text-text-muted">Export your full data as a JSON file, or import a previously exported file to restore it. The file is checked before anything is replaced.</p>
+          <p className="text-xs text-text-muted">Export your data as a JSON file, or import a previously exported file to restore it. The file is checked before anything is replaced. Only your own data is exported or replaced, never other users' or sign-in details.</p>
           <div className="flex gap-2">
             <Button variant="outline" size="sm" onClick={handleExport}>
               <Download className="h-3.5 w-3.5" />
@@ -466,7 +488,7 @@ export default function SettingsPage() {
           {pendingRestore && (
             <div className="space-y-3 text-sm text-text-secondary">
               <p>
-                Everything in Aerarium will be replaced by <span className="text-text-primary">{pendingRestore.label}</span>.
+                All your data in Aerarium will be replaced by <span className="text-text-primary">{pendingRestore.label}</span>.
               </p>
               <table className="w-full text-xs tabular-nums">
                 <thead>
