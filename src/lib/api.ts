@@ -7,6 +7,8 @@ import type {
   AerariumData,
   ImportRule,
   RecurringRule,
+  Account,
+  Transfer,
 } from '@/types'
 
 /** A recurring rule as the client edits it: the server sets id and lastCreated. */
@@ -71,6 +73,28 @@ export const api = {
       req<{ deleted: number }>(`/transactions/${id}`, { method: 'DELETE' }),
     bulkDelete: (ids: string[]) =>
       req<{ deleted: number }>('/transactions', { method: 'DELETE', body: JSON.stringify({ ids }) }),
+    /** accountId '' takes them out of any account. */
+    setAccount: (ids: string[], accountId: string) =>
+      req<{ updated: number }>('/transactions/account', { method: 'PATCH', body: JSON.stringify({ ids, accountId }) }),
+  },
+  accounts: {
+    list: () => req<Account[]>('/accounts'),
+    create: (a: Omit<Account, 'id'>) =>
+      req<Account>('/accounts', { method: 'POST', body: JSON.stringify(a) }),
+    update: (id: string, a: Partial<Account>) =>
+      req<Account>(`/accounts/${id}`, { method: 'PUT', body: JSON.stringify(a) }),
+    delete: (id: string) =>
+      req<{ deleted: number }>(`/accounts/${id}`, { method: 'DELETE' }),
+  },
+  transfers: {
+    list: () => req<Transfer[]>('/transfers'),
+    /** With replaceTransactionId, that transaction is deleted in the same save. */
+    create: (t: Omit<Transfer, 'id'> & { replaceTransactionId?: string }) =>
+      req<Transfer>('/transfers', { method: 'POST', body: JSON.stringify(t) }),
+    update: (id: string, t: Partial<Transfer>) =>
+      req<Transfer>(`/transfers/${id}`, { method: 'PUT', body: JSON.stringify(t) }),
+    delete: (id: string) =>
+      req<{ deleted: number }>(`/transfers/${id}`, { method: 'DELETE' }),
   },
   periods: {
     list: () => req<Period[]>('/periods'),

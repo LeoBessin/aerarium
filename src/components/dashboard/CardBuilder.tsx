@@ -18,6 +18,7 @@ const CARD_TYPES: { type: CardType; label: string; description: string; chartTyp
   { type: 'budget-vs-actual', label: 'Budget vs Actual', description: 'Compare budgets against real spend', chartTypes: ['bar'] },
   { type: 'top-category-per-period', label: 'Top Category per Period', description: 'Which category dominated each period', chartTypes: ['bar'] },
   { type: 'category-breakdown', label: 'Category Breakdown', description: 'Transaction totals by label within each category', chartTypes: ['bar'] },
+  { type: 'account-balances', label: 'Account Balances', description: 'Balance of each account, or the total over a year', chartTypes: ['number', 'line'] },
 ]
 
 interface Props {

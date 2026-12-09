@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo, useRef } from 'react'
-import { Trash2 } from 'lucide-react'
+import { BarChart3, Trash2 } from 'lucide-react'
+import { Link } from 'react-router-dom'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -273,6 +274,15 @@ export function PeriodModal({ open, onOpenChange, period, allPeriods, defaultSta
               <Trash2 className="h-3.5 w-3.5" />
               Delete
             </Button>
+          )}
+          {period && (
+            <Link
+              to={`/periods/${period.id}`}
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md text-sm text-text-secondary hover:bg-surface-overlay hover:text-text-primary focus:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+            >
+              <BarChart3 className="h-3.5 w-3.5" />
+              Report
+            </Link>
           )}
           <Button variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button onClick={handleSave} disabled={saving || !label.trim() || datesInvalid}>

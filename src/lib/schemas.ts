@@ -21,6 +21,14 @@ export const money = z
   .max(MAX_MONEY)
   .transform(roundCents)
 
+/** A balance: like money, but zero or negative is fine. */
+export const signedMoney = z
+  .number()
+  .finite()
+  .min(-MAX_MONEY)
+  .max(MAX_MONEY)
+  .transform(roundCents)
+
 /** yyyy-mm-dd, and a real calendar date. */
 export const isoDate = z.iso.date()
 
@@ -34,6 +42,9 @@ const categories = z
 
 const id = z.string().min(1).max(100)
 
+/** '' from an emptied form field means "not set". */
+const blankToUndefined = (v: unknown) => (v === '' || v === null ? undefined : v)
+
 const hexColor = z.string().regex(/^#[0-9a-f]{6}$/i, 'must be a #rrggbb color')
 
 // ── Records ────────────────────────────────────────────────────────────────
@@ -46,7 +57,29 @@ export const transactionInput = z.object({
   categories,
   importRef: z.string().min(1).max(300).optional(),
   recurringId: z.string().min(1).max(100).optional(),
+  accountId: z.preprocess(blankToUndefined, id.optional()),
 })
+
+export const accountInput = z.object({
+  name: text(60),
+  color: hexColor,
+  openingBalance: signedMoney,
+  archived: z.boolean().optional(),
+})
+
+export const transferInput = z
+  .object({
+    date: isoDate,
+    amount: money,
+    fromAccountId: id,
+    toAccountId: id,
+    label: z.preprocess(blankToUndefined, text(200).optional()),
+    importRef: z.string().min(1).max(300).optional(),
+  })
+  .refine(t => t.fromAccountId !== t.toAccountId, { message: 'must be another account', path: ['toAccountId'] })
+
+/** A new transfer, optionally replacing a transaction that was really a transfer. */
+export const transferCreateInput = transferInput.safeExtend({ replaceTransactionId: id.optional() })
 
 const periodFields = z.object({
   label: text(100),
@@ -68,6 +101,8 @@ export const periodInput = endNotBeforeStart(periodFields)
 export const budgetInput = z.object({
   category: text(60),
   amount: money,
+  periodLabel: z.preprocess(blankToUndefined, text(60).optional()),
+  carryFrom: z.preprocess(blankToUndefined, isoDate.optional()),
 })
 
 /** ISO 4217 codes this runtime knows, or null where Intl can't list them (older runtimes). */
@@ -100,7 +135,7 @@ export const dashboardCard = z.object({
     v => (v === 'spend-over-time' ? 'daily-breakdown' : v),
     z.enum([
       'total', 'net', 'top-categories', 'daily-breakdown', 'avg-daily-per-period',
-      'budget-vs-actual', 'top-category-per-period', 'category-breakdown',
+      'budget-vs-actual', 'top-category-per-period', 'category-breakdown', 'account-balances',
     ]),
   ),
   chartType: z.enum(['bar', 'line', 'pie', 'number']),
@@ -133,8 +168,9 @@ export const recurringInput = endNotBeforeStart(
     interval: z.number().int().min(1).max(52),
     startDate: isoDate,
     // An empty end date from a cleared input means "no end"
-    endDate: z.preprocess(v => (v === '' || v === null ? undefined : v), isoDate.optional()),
+    endDate: z.preprocess(blankToUndefined, isoDate.optional()),
     paused: z.boolean().optional(),
+    accountId: z.preprocess(blankToUndefined, id.optional()),
   }),
 )
 
@@ -150,6 +186,11 @@ export const importCommitInput = z.object({
 })
 
 export const bulkDeleteInput = z.object({ ids: z.array(id).min(1).max(20_000) })
+
+export const bulkAccountInput = z.object({
+  ids: z.array(id).min(1).max(20_000),
+  accountId: z.preprocess(blankToUndefined, id.optional()),
+})
 
 // ── Full data file (restore) ───────────────────────────────────────────────
 
@@ -174,6 +215,25 @@ export const aerariumData = z.object({
     .array(recurringInput.safeExtend({ id, lastCreated: isoDate.optional() }))
     .superRefine(uniqueIds)
     .default([]),
+  // Older exports predate accounts
+  accounts: z.array(accountInput.extend({ id })).superRefine(uniqueIds).default([]),
+  transfers: z.array(transferInput.safeExtend({ id })).superRefine(uniqueIds).default([]),
+}).superRefine((data, ctx) => {
+  // Every account a record points to must exist, or its money would vanish from balances
+  const known = new Set(data.accounts.map(a => a.id))
+  const check = (list: { accountId?: string }[], key: 'transactions' | 'recurring') =>
+    list.forEach((r, i) => {
+      if (r.accountId && !known.has(r.accountId)) {
+        ctx.addIssue({ code: 'custom', message: `unknown account "${r.accountId}"`, path: [key, i, 'accountId'] })
+      }
+    })
+  check(data.transactions, 'transactions')
+  check(data.recurring, 'recurring')
+  data.transfers.forEach((t, i) => {
+    for (const key of ['fromAccountId', 'toAccountId'] as const) {
+      if (!known.has(t[key])) ctx.addIssue({ code: 'custom', message: `unknown account "${t[key]}"`, path: ['transfers', i, key] })
+    }
+  })
 }) satisfies z.ZodType<AerariumData, unknown>
 
 /** One readable line per problem, with where it is: "transactions[3].amount: must be above zero". */

@@ -9,6 +9,8 @@
  *   once, there, so their parts add up to the total; a card set to
  *   categoryMode 'all' counts it fully in every category instead (tags view).
  *   Budgets match any of a transaction's categories.
+ * - A budget applies to each calendar month, or to each period with a given
+ *   name. Only overspending can carry forward, and only when asked to.
  * - Ranges include both their first and last day.
  */
 import {
@@ -225,16 +227,127 @@ export function avgDailyPerPeriod(
   return { status: 'ok', pinnedLabel: pinned?.label ?? null, bars }
 }
 
-// ── Budget vs actual ───────────────────────────────────────────────────────
+// ── Budgets ────────────────────────────────────────────────────────────────
 
-/** Each budget against the month's expenses in its category. */
-export function budgetVsActual(transactions: Transaction[], budgets: Budget[], month: Date) {
-  const inMonth = filterTransactions(transactions, monthInterval(month), { direction: 'expense' })
-  return budgets.map(b => ({
-    label: b.category,
-    Budget: b.amount,
-    Actual: inMonth.filter(t => t.categories.includes(b.category)).reduce((s, t) => s + t.amount, 0),
-  }))
+/** One month or period a budget applies to. */
+export interface BudgetSpan extends Interval {
+  /** Month name ("Dec 2026") or the period's dates ("3–9 Dec"). */
+  name: string
+}
+
+export interface BudgetStatus {
+  span: BudgetSpan
+  /** The budget's amount for this span. */
+  amount: number
+  /** Overspending carried in from earlier spans, already taken off `available`. */
+  carried: number
+  available: number
+  spent: number
+}
+
+/** Expenses in a category during a span: any of a transaction's categories counts. */
+export function spentOn(transactions: Transaction[], category: string, span: Interval) {
+  return transactions
+    .filter(t => t.type === 'expense' && t.categories.includes(category) && isWithinInterval(parseISO(t.date), span))
+    .reduce((s, t) => s + t.amount, 0)
+}
+
+/** A period as a budget span, named by its dates. */
+export const periodSpan = (p: Period): BudgetSpan => {
+  const start = parseISO(p.startDate)
+  const end = parseISO(p.endDate)
+  const name = isSameMonth(start, end)
+    ? `${format(start, 'd')}–${format(end, 'd MMM')}`
+    : `${format(start, 'd MMM')} – ${format(end, 'd MMM')}`
+  return { start, end: endOfDay(end), name }
+}
+
+const monthSpan = (month: Date): BudgetSpan => ({ ...monthInterval(month), name: format(month, 'MMM yyyy') })
+
+/** The periods a per-period budget applies to, oldest first. */
+export function budgetPeriods(budget: Budget, periods: Period[]): Period[] {
+  return periods
+    .filter(p => p.label === budget.periodLabel)
+    .sort((a, b) => a.startDate.localeCompare(b.startDate))
+}
+
+/**
+ * A budget's status for one span. With carryFrom set, overspending is carried
+ * forward span by span from the one that includes that day: what's left over
+ * after a span's own budget is taken off the next one's, and underspending only
+ * pays back what was carried in (it never adds to the budget).
+ */
+export function budgetStatus(transactions: Transaction[], periods: Period[], budget: Budget, span: BudgetSpan): BudgetStatus {
+  let carried = 0
+  if (budget.carryFrom) {
+    const from = parseISO(budget.carryFrom)
+    const earlier: BudgetSpan[] = budget.periodLabel
+      ? budgetPeriods(budget, periods).map(periodSpan).filter(s => s.start < span.start)
+      : []
+    if (!budget.periodLabel) {
+      for (let m = startOfMonth(from); m < span.start; m = startOfMonth(addDays(endOfMonth(m), 1))) earlier.push(monthSpan(m))
+    }
+    for (const s of earlier) {
+      if (s.end < from) continue
+      carried = Math.max(0, carried + spentOn(transactions, budget.category, s) - budget.amount)
+    }
+  }
+  return {
+    span,
+    amount: budget.amount,
+    carried,
+    available: budget.amount - carried,
+    spent: spentOn(transactions, budget.category, span),
+  }
+}
+
+/**
+ * The span a budget is shown for when viewing a month: the month itself, or,
+ * for a per-period budget, the latest period with its name that overlaps the
+ * month and has started by `now` (else the first one that overlaps it). Null
+ * when no period with that name overlaps the month.
+ */
+export function budgetSpanInMonth(budget: Budget, periods: Period[], month: Date, now: Date): BudgetSpan | null {
+  if (!budget.periodLabel) return monthSpan(month)
+  const { start, end } = monthInterval(month)
+  const overlapping = budgetPeriods(budget, periods).map(periodSpan).filter(s => s.start <= end && s.end >= start)
+  return overlapping.filter(s => s.start <= now).at(-1) ?? overlapping[0] ?? null
+}
+
+/** Where a budget stands today: this month, or its latest period that has started. */
+export function currentBudgetStatus(transactions: Transaction[], periods: Period[], budget: Budget, now: Date) {
+  const span = budget.periodLabel
+    ? budgetPeriods(budget, periods).map(periodSpan).filter(s => s.start <= now).at(-1)
+    : monthSpan(now)
+  return span ? budgetStatus(transactions, periods, budget, span) : null
+}
+
+export interface BudgetBar {
+  label: string
+  /** What's available this span, after overspending carried in. */
+  Budget: number
+  Actual: number
+  carried: number
+  span: string
+}
+
+/** Each budget against its spending in the viewed month (or its period in that month). */
+export function budgetVsActual(
+  transactions: Transaction[], budgets: Budget[], periods: Period[], month: Date, now: Date,
+): BudgetBar[] {
+  return budgets.flatMap(b => {
+    const span = budgetSpanInMonth(b, periods, month, now)
+    if (!span) return []
+    const s = budgetStatus(transactions, periods, b, span)
+    return [{
+      label: b.periodLabel ? `${b.category} (${b.periodLabel})` : b.category,
+      // Overspending carried in can exceed a whole budget; the bar stops at zero
+      Budget: Math.max(0, s.available),
+      Actual: s.spent,
+      carried: s.carried,
+      span: span.name,
+    }]
+  })
 }
 
 // ── Top category per period ────────────────────────────────────────────────

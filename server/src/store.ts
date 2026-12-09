@@ -14,6 +14,8 @@ function defaultData(): AerariumData {
     settings: { currency: 'EUR' },
     importRules: [],
     recurring: [],
+    accounts: [],
+    transfers: [],
   }
 }
 
@@ -32,7 +34,9 @@ export class DataFileError extends Error {
   }
 }
 
-const LIST_KEYS = ['transactions', 'periods', 'budgets', 'dashboard', 'importRules', 'recurring'] as const
+const LIST_KEYS = [
+  'transactions', 'periods', 'budgets', 'dashboard', 'importRules', 'recurring', 'accounts', 'transfers',
+] as const
 
 export function readData(): AerariumData {
   let raw: string

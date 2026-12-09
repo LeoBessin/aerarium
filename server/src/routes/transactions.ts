@@ -1,9 +1,10 @@
 import { Router } from 'express'
 import { readData, writeData } from '../store.js'
 import { v4 as uuid } from 'uuid'
-import { bulkDeleteInput, transactionInput } from '../../../src/lib/schemas.js'
+import { bulkAccountInput, bulkDeleteInput, transactionInput } from '../../../src/lib/schemas.js'
 import { parse } from '../validate.js'
 import { catchUpRecurring } from '../recurring.js'
+import { accountsExist } from '../accounts.js'
 
 const router = Router()
 
@@ -20,6 +21,7 @@ router.post('/', (req, res) => {
   const input = parse(transactionInput, req.body, res)
   if (!input) return
   const data = readData()
+  if (!accountsExist(data, [input.accountId], res)) return
   const tx = { ...input, id: uuid() }
   data.transactions.push(tx)
   writeData(data)
@@ -34,9 +36,28 @@ router.put('/:id', (req, res) => {
   const { id: _ignored, ...current } = data.transactions[idx]
   const input = parse(transactionInput, { ...current, ...req.body }, res)
   if (!input) return
+  if (!accountsExist(data, [input.accountId], res)) return
   data.transactions[idx] = { ...input, id: req.params.id }
   writeData(data)
   res.json(data.transactions[idx])
+})
+
+/** Move several transactions to an account (or to none, with accountId ''). */
+router.patch('/account', (req, res) => {
+  const input = parse(bulkAccountInput, req.body, res)
+  if (!input) return
+  const data = readData()
+  if (!accountsExist(data, [input.accountId], res)) return
+  const ids = new Set(input.ids)
+  let updated = 0
+  data.transactions = data.transactions.map(t => {
+    if (!ids.has(t.id)) return t
+    updated++
+    const { accountId: _a, ...rest } = t
+    return input.accountId ? { ...rest, accountId: input.accountId } : rest
+  })
+  writeData(data)
+  res.json({ updated })
 })
 
 router.delete('/', (req, res) => {

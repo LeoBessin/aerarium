@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { DashboardCard, Period, Transaction } from '@/types'
 import {
-  avgDailyPerPeriod, budgetVsActual, categoryBreakdown, dailyBreakdown, elapsedSlice, netCard,
+  avgDailyPerPeriod, budgetStatus, budgetVsActual, categoryBreakdown, currentBudgetStatus, monthInterval, dailyBreakdown, elapsedSlice, netCard,
   topCategories, topCategoryPerPeriod, totalCard, trendWindows,
 } from './metrics'
 
@@ -202,9 +202,78 @@ describe('category cards', () => {
   })
 })
 
-describe('budgetVsActual', () => {
-  it('compares each budget with the month\'s expenses in its category', () => {
-    const r = budgetVsActual(data, [{ id: 'b', category: 'Food', amount: 300 }], DEC)
-    expect(r).toEqual([{ label: 'Food', Budget: 300, Actual: 280 }])
+describe('budgets', () => {
+  const food = { id: 'b', category: 'Food', amount: 300 }
+
+  it('compare each monthly budget with the month\'s expenses in its category', () => {
+    expect(budgetVsActual(data, [food], [], DEC, NOW))
+      .toEqual([{ label: 'Food', Budget: 300, Actual: 280, carried: 0, span: 'Dec 2026' }])
+  })
+
+  it('count an expense in every category it has', () => {
+    const r = budgetVsActual(data, [{ id: 'r', category: 'Restaurant', amount: 50 }], [], DEC, NOW)
+    expect(r[0].Actual).toBe(80)
+  })
+
+  it('carry overspending forward only when asked, from the chosen month', () => {
+    // November: 460 spent on Food against 300, so 160 over
+    const months = [NOV, DEC]
+    expect(months.map(m => budgetVsActual(data, [food], [], m, NOW)[0].carried)).toEqual([0, 0])
+    const carrying = { ...food, carryFrom: '2026-11-20' }
+    const [nov, dec] = months.map(m => budgetVsActual(data, [carrying], [], m, NOW)[0])
+    expect(nov.carried).toBe(0)
+    expect(dec).toMatchObject({ carried: 160, Budget: 140, Actual: 280 })
+    // Starting in December, November's overspending is not carried
+    expect(budgetVsActual(data, [{ ...food, carryFrom: '2026-12-01' }], [], DEC, NOW)[0].carried).toBe(0)
+  })
+
+  it('never carry unspent budget, and let underspending pay back what was carried', () => {
+    const big = { ...food, amount: 1000, carryFrom: '2026-10-01' }
+    expect(budgetStatus(data, [], big, { ...monthInterval(DEC), name: '' }).available).toBe(1000)
+    // October: nothing spent. November: 460 of 400 → 60 over. December: 280 of 340 → clears it.
+    const tight = { ...food, amount: 400, carryFrom: '2026-10-01' }
+    expect(budgetStatus(data, [], tight, { ...monthInterval(DEC), name: '' }).carried).toBe(60)
+    const jan = new Date(2027, 0, 1)
+    expect(budgetStatus(data, [], tight, { ...monthInterval(jan), name: '' }).carried).toBe(0)
+  })
+
+  it('stop the budget bar at zero when more than a whole budget was overspent', () => {
+    const small = { ...food, amount: 100, carryFrom: '2026-11-01' }
+    // November: 460 of 100 → 360 carried, more than December's 100
+    expect(budgetVsActual(data, [small], [], DEC, NOW)[0]).toMatchObject({ carried: 360, Budget: 0 })
+  })
+
+  describe('per period', () => {
+    const trips = [
+      period('p1', 'Trip', '2026-11-01', '2026-11-07'),
+      period('p2', 'Trip', '2026-12-01', '2026-12-05'),
+      period('p3', 'Trip', '2026-12-20', '2026-12-24'),
+      period('w', 'Work', '2026-12-01', '2026-12-31'),
+    ]
+    const tripFood = { id: 't', category: 'Food', amount: 100, periodLabel: 'Trip' }
+
+    it('apply to the latest period with that name that has started in the month', () => {
+      // 1–5 Dec: 50 + 50 + 80 + 50
+      expect(budgetVsActual(data, [tripFood], trips, DEC, NOW))
+        .toEqual([{ label: 'Food (Trip)', Budget: 100, Actual: 230, carried: 0, span: '1–5 Dec' }])
+      // Viewed from after the 20th, the later trip is shown
+      expect(budgetVsActual(data, [tripFood], trips, DEC, new Date(2026, 11, 21))[0].span).toBe('20–24 Dec')
+    })
+
+    it('are left off a month with no period of that name', () => {
+      expect(budgetVsActual(data, [tripFood], trips, new Date(2026, 9, 1), NOW)).toEqual([])
+    })
+
+    it('carry overspending from one period to the next one with the same name', () => {
+      // 1–7 Nov: 40 + 40 + 40 + 60 = 180 against 100 → 80 over
+      const r = budgetVsActual(data, [{ ...tripFood, carryFrom: '2026-11-01' }], trips, DEC, NOW)[0]
+      expect(r).toMatchObject({ carried: 80, Budget: 20 })
+    })
+
+    it('report where a budget stands today, even with no period this month', () => {
+      const s = currentBudgetStatus(data, trips, tripFood, new Date(2027, 1, 1))
+      expect(s?.span.name).toBe('20–24 Dec')
+      expect(currentBudgetStatus(data, [], tripFood, NOW)).toBeNull()
+    })
   })
 })

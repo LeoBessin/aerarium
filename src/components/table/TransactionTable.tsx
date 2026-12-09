@@ -1,10 +1,12 @@
 import { useState, useMemo, useEffect } from 'react'
 import {
-  Plus, Trash2, ArrowUpDown, ArrowUp, ArrowDown, Search, FileUp, Download, Tags, X, Star, Repeat,
+  Plus, Trash2, ArrowUpDown, ArrowUp, ArrowDown, Search, FileUp, Download, Tags, X, Star, Repeat, Wallet,
 } from 'lucide-react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useTransactions } from '@/hooks/useTransactions'
 import { useSettings } from '@/hooks/useSettings'
+import { useAccounts } from '@/hooks/useAccounts'
+import { AccountSelect, TransferDialog } from '@/components/accounts/AccountDialogs'
 import { TransactionSheet } from './TransactionSheet'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Button } from '@/components/ui/button'
@@ -15,27 +17,29 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { formatCurrency, formatDate, formatDateShort, categoryColor, cn, isoToday, suggestCategories } from '@/lib/utils'
 import { UNCATEGORISED } from '@/lib/metrics'
 import {
-  DATE_PRESETS, NO_FILTERS, applyFilters, filtersFromParams, filtersToParams, isFiltered,
+  DATE_PRESETS, NO_ACCOUNT, NO_FILTERS, applyFilters, filtersFromParams, filtersToParams, isFiltered,
   matchingPreset, presetRange, toCsv, totals, type DatePreset, type TxFilters,
 } from '@/lib/transactionFilters'
 import { api } from '@/lib/api'
-import { notify } from '@/lib/toast'
+import { errorMessage, notify } from '@/lib/toast'
 import { describeSchedule, upcoming } from '@/lib/recurring'
-import type { Transaction } from '@/types'
+import type { Account, Transaction } from '@/types'
 
 type SortKey = 'date' | 'label' | 'amount' | 'type'
 type SortDir = 'asc' | 'desc'
 
-const COLUMNS: { key: SortKey; label: string }[] = [
+// Narrow screens drop the columns marked `wide`; the row shows the essentials under the label
+const COLUMNS: { key: SortKey; label: string; wide?: boolean }[] = [
   { key: 'label', label: 'Label' },
   { key: 'amount', label: 'Amount' },
-  { key: 'type', label: 'Type' },
-  { key: 'date', label: 'Date' },
+  { key: 'type', label: 'Type', wide: true },
+  { key: 'date', label: 'Date', wide: true },
 ]
 
 export function TransactionTable() {
   const { transactions, loading, error, reload, create, update, remove } = useTransactions()
   const { settings } = useSettings()
+  const { accounts, createTransfer } = useAccounts()
   const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
   const [selected, setSelected] = useState<Set<string>>(new Set())
@@ -45,6 +49,8 @@ export function TransactionTable() {
   const [sortDir, setSortDir] = useState<SortDir>('desc')
   // A custom range shows date inputs even before both dates are picked
   const [customRange, setCustomRange] = useState(false)
+  /** The transaction being turned into a transfer between accounts. */
+  const [asTransfer, setAsTransfer] = useState<Transaction | null>(null)
 
   // Filters live in the URL: a filtered view can be bookmarked, shared or linked to
   const filters = useMemo(() => filtersFromParams(params), [params])
@@ -54,6 +60,23 @@ export function TransactionTable() {
   const today = isoToday()
   const preset = matchingPreset(filters.from, filters.to, new Date())
   const showDateInputs = customRange || (!preset && !!(filters.from || filters.to))
+
+  const hasAccounts = accounts.length > 0
+  const activeAccounts = useMemo(() => accounts.filter(a => !a.archived), [accounts])
+  const accountById = useMemo(() => new Map(accounts.map(a => [a.id, a])), [accounts])
+  const accountName = (id: string) => (id === NO_ACCOUNT ? 'No account' : accountById.get(id)?.name ?? 'Deleted account')
+  // A new transaction goes into the account being viewed when exactly one is,
+  // else the account of the latest transaction that has one (usually the main one)
+  const defaultAccountId = useMemo(() => {
+    if (filters.accounts.length === 1 && filters.accounts[0] !== NO_ACCOUNT) return filters.accounts[0]
+    if (activeAccounts.length === 1) return activeAccounts[0].id
+    const active = new Set(activeAccounts.map(a => a.id))
+    let latest: Transaction | undefined
+    for (const t of transactions) {
+      if (t.accountId && active.has(t.accountId) && (!latest || t.date > latest.date)) latest = t
+    }
+    return latest?.accountId
+  }, [filters.accounts, activeAccounts, transactions])
 
   const allCategories = useMemo(() => {
     const list = suggestCategories(transactions)
@@ -77,6 +100,16 @@ export function TransactionTable() {
     if (sortKey === key) setSortDir(d => d === 'asc' ? 'desc' : 'asc')
     else { setSortKey(key); setSortDir('desc') }
   }
+
+  // /transactions?new=1 (the installed app's "Add a transaction" shortcut) opens the form
+  useEffect(() => {
+    if (params.get('new') !== '1') return
+    setEditing(null)
+    setSheetOpen(true)
+    const rest = new URLSearchParams(params)
+    rest.delete('new')
+    setParams(rest, { replace: true })
+  }, [params, setParams])
 
   // The selection only ever holds rows you can see: otherwise narrowing the
   // search after ticking rows would leave "Delete N" pointing at hidden ones.
@@ -124,8 +157,24 @@ export function TransactionTable() {
     setFilters({ categories: has ? filters.categories.filter(c => c !== cat) : [...filters.categories, cat] })
   }
 
+  function toggleAccount(id: string) {
+    const has = filters.accounts.includes(id)
+    setFilters({ accounts: has ? filters.accounts.filter(a => a !== id) : [...filters.accounts, id] })
+  }
+
+  async function moveSelection(accountId: string) {
+    const ids = [...selected]
+    try {
+      await api.transactions.setAccount(ids, accountId)
+      await reload()
+      notify({ title: `Moved ${ids.length} transaction${ids.length === 1 ? '' : 's'} ${accountId ? `to ${accountName(accountId)}` : 'out of any account'}` })
+    } catch (e) {
+      notify({ title: `Couldn't move them: ${errorMessage(e, 'server error')}`, variant: 'error' })
+    }
+  }
+
   function exportCsv() {
-    const blob = new Blob([toCsv(filtered)], { type: 'text/csv;charset=utf-8' })
+    const blob = new Blob([toCsv(filtered, accounts)], { type: 'text/csv;charset=utf-8' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
@@ -155,7 +204,7 @@ export function TransactionTable() {
   return (
     <div className="flex flex-col h-full">
       {/* Toolbar */}
-      <div className="flex flex-wrap items-center gap-2 px-6 py-3 border-b border-border">
+      <div className="flex flex-wrap items-center gap-2 px-4 sm:px-6 py-3 border-b border-border">
         <div className="relative w-full sm:w-72">
           <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-text-muted" />
           <Input
@@ -249,7 +298,39 @@ export function TransactionTable() {
           </PopoverContent>
         </Popover>
 
-        <div className="flex items-center gap-2 ml-auto">
+        {hasAccounts && (
+          <Popover>
+            <PopoverTrigger asChild>
+              <Button variant="outline" size="sm" aria-label="Filter by account">
+                <Wallet className="h-3.5 w-3.5" />
+                {filters.accounts.length === 1 ? accountName(filters.accounts[0])
+                  : filters.accounts.length ? `${filters.accounts.length} accounts` : 'Accounts'}
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent align="start" className="w-56 p-1">
+              {[...accounts.map(a => a.id), NO_ACCOUNT].map(id => (
+                <label key={id} className="flex items-center gap-2 px-2 py-1.5 rounded text-sm text-text-secondary hover:bg-surface-overlay cursor-pointer">
+                  <Checkbox checked={filters.accounts.includes(id)} onCheckedChange={() => toggleAccount(id)} />
+                  <span className="h-2 w-2 rounded-full shrink-0" style={{ backgroundColor: accountById.get(id)?.color ?? 'transparent' }} />
+                  <span className={cn('truncate', id === NO_ACCOUNT && 'italic')}>{accountName(id)}</span>
+                </label>
+              ))}
+            </PopoverContent>
+          </Popover>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
+          {selected.size > 0 && hasAccounts && (
+            <AccountSelect
+              accounts={activeAccounts}
+              value={null}
+              onChange={moveSelection}
+              none="No account"
+              label={`Move ${selected.size} to account`}
+              className="h-7 w-44 text-xs"
+              placeholder={`Move ${selected.size} to…`}
+            />
+          )}
           {selected.size > 0 && (
             <Button variant="danger" size="sm" onClick={handleBulkDelete}>
               <Trash2 className="h-3.5 w-3.5" />
@@ -279,7 +360,7 @@ export function TransactionTable() {
 
       {/* Active filters */}
       {isFiltered(filters) && (
-        <div className="flex flex-wrap items-center gap-1.5 px-6 py-2 border-b border-border text-xs">
+        <div className="flex flex-wrap items-center gap-1.5 px-4 sm:px-6 py-2 border-b border-border text-xs">
           <span className="text-text-muted mr-1">Showing</span>
           {filters.q && <FilterChip onRemove={() => setFilters({ q: '' })}>“{filters.q}”</FilterChip>}
           {filters.type !== 'all' && <FilterChip onRemove={() => setFilters({ type: 'all' })}>{filters.type}</FilterChip>}
@@ -292,6 +373,9 @@ export function TransactionTable() {
           )}
           {filters.categories.map(c => (
             <FilterChip key={c} onRemove={() => toggleCategory(c)}>{c}</FilterChip>
+          ))}
+          {filters.accounts.map(a => (
+            <FilterChip key={a} onRemove={() => toggleAccount(a)}>{accountName(a)}</FilterChip>
           ))}
           <button
             onClick={() => { setCustomRange(false); setFilters(NO_FILTERS) }}
@@ -317,7 +401,7 @@ export function TransactionTable() {
               {COLUMNS.map(col => (
                 <th
                   key={col.key}
-                  className="px-4 py-2.5 text-left text-xs font-medium text-text-muted"
+                  className={cn('px-4 py-2.5 text-left text-xs font-medium text-text-muted', col.wide && 'hidden md:table-cell')}
                   aria-sort={sortKey === col.key ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined}
                 >
                   <button
@@ -333,14 +417,15 @@ export function TransactionTable() {
                   </button>
                 </th>
               ))}
-              <th className="px-4 py-2.5 text-left text-xs font-medium text-text-muted">Categories</th>
+              <th className="hidden lg:table-cell px-4 py-2.5 text-left text-xs font-medium text-text-muted">Categories</th>
+              {hasAccounts && <th className="hidden lg:table-cell px-4 py-2.5 text-left text-xs font-medium text-text-muted">Account</th>}
               <th className="w-12"><span className="sr-only">Actions</span></th>
             </tr>
           </thead>
           <tbody>
             {filtered.length === 0 ? (
               <tr>
-                <td colSpan={7} className="text-center py-16 text-text-muted text-sm">
+                <td colSpan={hasAccounts ? 8 : 7} className="text-center py-16 text-text-muted text-sm">
                   {transactions.length === 0 ? (
                     'No transactions yet. Add one, or import a CSV from your bank.'
                   ) : (
@@ -370,13 +455,24 @@ export function TransactionTable() {
                   />
                 </td>
                 <td className="px-4 py-2.5 font-medium text-text-primary">
-                  <span className="inline-flex items-center gap-1.5">
+                  {/* A button for keyboard and screen readers; the whole row stays clickable with a mouse */}
+                  <button
+                    type="button"
+                    className="inline-flex items-center gap-1.5 text-left rounded focus:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+                    onClick={e => { e.stopPropagation(); setEditing(tx); setSheetOpen(true) }}
+                  >
                     {tx.label}
                     {tx.recurringId && (
                       <Repeat className="h-3 w-3 text-text-muted shrink-0" aria-label="Added by a recurring rule">
                         <title>Added by a recurring rule</title>
                       </Repeat>
                     )}
+                  </button>
+                  {/* What the hidden columns would show, on narrow screens */}
+                  <span className="md:hidden block text-2xs font-normal text-text-muted mt-0.5">
+                    {formatDate(tx.date)}
+                    {tx.categories[0] && ` · ${tx.categories[0]}`}
+                    {tx.accountId && ` · ${accountName(tx.accountId)}`}
                   </span>
                 </td>
                 <td className="px-4 py-2.5 font-mono font-medium tabular-nums">
@@ -384,7 +480,7 @@ export function TransactionTable() {
                     {tx.type === 'income' ? '+' : '-'}{money(tx.amount)}
                   </span>
                 </td>
-                <td className="px-4 py-2.5">
+                <td className="hidden md:table-cell px-4 py-2.5">
                   <span className={`inline-flex items-center rounded px-1.5 py-0.5 text-2xs font-medium ${
                     tx.type === 'income'
                       ? 'bg-income/10 text-income'
@@ -393,8 +489,8 @@ export function TransactionTable() {
                     {tx.type}
                   </span>
                 </td>
-                <td className="px-4 py-2.5 text-text-secondary">{formatDate(tx.date)}</td>
-                <td className="px-4 py-2.5">
+                <td className="hidden md:table-cell px-4 py-2.5 text-text-secondary whitespace-nowrap">{formatDate(tx.date)}</td>
+                <td className="hidden lg:table-cell px-4 py-2.5">
                   <div className="flex flex-wrap gap-1">
                     {tx.categories.map((cat, i) => (
                       // The first category is the main one: charts count the transaction there
@@ -405,11 +501,17 @@ export function TransactionTable() {
                     ))}
                   </div>
                 </td>
+                {hasAccounts && (
+                  <td className="hidden lg:table-cell px-4 py-2.5 text-text-secondary">
+                    {tx.accountId && <AccountName account={accountById.get(tx.accountId)} />}
+                  </td>
+                )}
                 <td className="px-2 py-2.5" onClick={e => e.stopPropagation()}>
                   <Button
                     variant="ghost"
                     size="icon"
-                    className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                    // Hidden until hover only where there is hover: touch screens always show it
+                    className="[@media(hover:hover)]:opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
                     onClick={() => remove([tx])}
                     aria-label={`Delete ${tx.label}`}
                   >
@@ -423,7 +525,7 @@ export function TransactionTable() {
       </div>
 
       {/* Totals */}
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-6 py-2.5 border-t border-border text-xs text-text-muted tabular-nums">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 sm:px-6 py-2.5 border-t border-border text-xs text-text-muted tabular-nums">
         <span>
           {selected.size > 0
             ? `${selected.size} of ${filtered.length} selected`
@@ -449,6 +551,10 @@ export function TransactionTable() {
         transaction={editing}
         allTransactions={transactions}
         currency={settings.currency}
+        accounts={activeAccounts}
+        allAccounts={accounts}
+        defaultAccountId={defaultAccountId}
+        onMakeTransfer={activeAccounts.length >= 2 && editing ? () => { setSheetOpen(false); setAsTransfer(editing) } : undefined}
         onSave={async (data, repeat) => {
           if (editing) await update(editing.id, data)
           else if (repeat) {
@@ -461,7 +567,39 @@ export function TransactionTable() {
           setSheetOpen(false)
         }}
       />
+
+      <TransferDialog
+        open={asTransfer !== null}
+        onOpenChange={o => !o && setAsTransfer(null)}
+        accounts={activeAccounts}
+        initial={asTransfer ? transferFrom(asTransfer) : { key: '' }}
+        title="Turn into a transfer"
+        description={asTransfer
+          ? `“${asTransfer.label}” will be replaced by a transfer between your accounts, so it no longer counts as ${asTransfer.type === 'income' ? 'income' : 'spending'}.`
+          : undefined}
+        onSave={async input => {
+          await createTransfer({ ...input, replaceTransactionId: asTransfer!.id })
+          await reload()
+          notify({ title: 'Turned into a transfer. It now only affects account balances.' })
+        }}
+      />
     </div>
+  )
+}
+
+/** The transfer a transaction stands for: an expense leaves its account, an income arrives in it. */
+function transferFrom(t: Transaction) {
+  const side = t.type === 'expense' ? { fromAccountId: t.accountId } : { toAccountId: t.accountId }
+  return { key: t.id, date: t.date, amount: t.amount, label: t.label, ...side }
+}
+
+function AccountName({ account }: { account?: Account }) {
+  if (!account) return <span className="text-text-muted italic">Deleted account</span>
+  return (
+    <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+      <span className="h-2 w-2 rounded-full shrink-0" style={{ backgroundColor: account.color }} aria-hidden />
+      {account.name}
+    </span>
   )
 }
 

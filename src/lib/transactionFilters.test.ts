@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { Transaction } from '@/types'
 import {
   NO_FILTERS, applyFilters, filtersFromParams, filtersToParams, matchingPreset, presetRange,
-  searchMatcher, toCsv, totals,
+  searchMatcher, toCsv, totals, NO_ACCOUNT,
 } from './transactionFilters'
 
 const tx = (id: string, date: string, label: string, amount: number, type: 'income' | 'expense', categories: string[] = []): Transaction =>
@@ -19,7 +19,10 @@ const ids = (list: Transaction[]) => list.map(t => t.id)
 
 describe('URL round trip', () => {
   it('keeps every filter and drops defaults', () => {
-    const f = { q: 'café', type: 'expense' as const, from: '2026-12-01', to: '2026-12-31', categories: ['Food', 'Travel'] }
+    const f = {
+      q: 'café', type: 'expense' as const, from: '2026-12-01', to: '2026-12-31',
+      categories: ['Food', 'Travel'], accounts: ['a1', NO_ACCOUNT],
+    }
     expect(filtersFromParams(filtersToParams(f))).toEqual(f)
     expect(filtersToParams(NO_FILTERS).toString()).toBe('')
   })
@@ -58,6 +61,12 @@ describe('applyFilters', () => {
 
   it('can select transactions without a category', () => {
     expect(ids(applyFilters(data, { ...NO_FILTERS, categories: ['Uncategorised'] }))).toEqual(['5'])
+  })
+
+  it('filters by account, including transactions in none', () => {
+    const inAccounts = data.map((t, i) => (i < 2 ? { ...t, accountId: 'bank' } : i === 2 ? { ...t, accountId: 'cash' } : t))
+    expect(ids(applyFilters(inAccounts, { ...NO_FILTERS, accounts: ['bank'] }))).toEqual(['1', '2'])
+    expect(ids(applyFilters(inAccounts, { ...NO_FILTERS, accounts: ['cash', NO_ACCOUNT] }))).toEqual(['3', '4', '5'])
   })
 })
 
@@ -99,6 +108,13 @@ describe('toCsv', () => {
   it('quotes commas, quotes and line breaks', () => {
     const l = lines(toCsv([tx('x', '2026-12-01', 'Dinner, "Chez Paul"', 10, 'expense')]))
     expect(l[1]).toBe('2026-12-01,"Dinner, ""Chez Paul""",expense,-10.00,,')
+  })
+
+  it('adds an Account column once accounts exist', () => {
+    const l = lines(toCsv([{ ...data[0], accountId: 'a' }, data[1]], [{ id: 'a', name: 'Bank', color: '#000000', openingBalance: 0 }]))
+    expect(l[0]).toBe('Date,Label,Type,Amount,Main category,Other categories,Account')
+    expect(l[1]).toBe('2026-11-03,Café Olé,expense,-3.50,Food,Restaurant,Bank')
+    expect(l[2]).toMatch(/,$/)
   })
 
   it('defuses text a spreadsheet would run as a formula', () => {

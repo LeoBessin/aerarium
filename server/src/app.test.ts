@@ -121,9 +121,21 @@ describe('validation', () => {
     expect((await send('PUT', '/api/settings', { currency: 'XYZ' })).status).toBe(400)
   })
 
-  it('refuses a second budget for the same category', async () => {
+  it('refuses a second budget for the same category and scope', async () => {
     expect((await send('POST', '/api/budgets', { category: 'Food', amount: 300 })).status).toBe(201)
     expect((await send('POST', '/api/budgets', { category: 'Food', amount: 100 })).status).toBe(409)
+    const trip = await send('POST', '/api/budgets', { category: 'Food', amount: 100, periodLabel: 'Trip' })
+    expect(trip.status).toBe(201)
+    expect((await send('POST', '/api/budgets', { category: 'Food', amount: 50, periodLabel: 'Trip' })).status).toBe(409)
+  })
+
+  it('turns overspending carry on and off', async () => {
+    const created = await json(await send('POST', '/api/budgets', { category: 'Food', amount: 300 }))
+    const on = await json(await send('PUT', `/api/budgets/${created.id}`, { carryFrom: '2026-12-01' }))
+    expect(on).toMatchObject({ amount: 300, carryFrom: '2026-12-01' })
+    const off = await json(await send('PUT', `/api/budgets/${created.id}`, { carryFrom: '' }))
+    expect(off).not.toHaveProperty('carryFrom')
+    expect((await send('PUT', `/api/budgets/${created.id}`, { carryFrom: 'soon' })).status).toBe(400)
   })
 
   it('answers malformed JSON and unknown API paths with JSON errors', async () => {
@@ -186,7 +198,8 @@ describe('restore', () => {
     expect(list).toHaveLength(1)
     const res = await send('POST', `/api/backups/${list[0].name}/restore`)
     expect(res.status).toBe(200)
-    expect(JSON.parse(readFile())).toEqual({ ...seed, recurring: [] }) // restore fills in lists older files lack
+    // Restore fills in lists older files lack
+    expect(JSON.parse(readFile())).toEqual({ ...seed, recurring: [], accounts: [], transfers: [] })
     expect((await api('/api/transactions')).status).toBe(200)
   })
 
@@ -253,5 +266,84 @@ describe('recurring transactions', () => {
     const res = await send('POST', '/api/recurring', { ...rent, interval: 0, endDate: '2024-01-01' })
     expect(res.status).toBe(400)
     expect((await json(res)).error).toMatch(/interval/)
+  })
+
+  it('clears an end date sent as empty', async () => {
+    const { rule } = await json(await send('POST', '/api/recurring', { ...rent, startDate: '2099-01-01', endDate: '2099-12-31' }))
+    const { rule: updated } = await json(await send('PUT', `/api/recurring/${rule.id}`, { endDate: '' }))
+    expect(updated).not.toHaveProperty('endDate')
+  })
+})
+
+describe('accounts and transfers', () => {
+  const stored = () => JSON.parse(readFile())
+  const newAccount = async (name: string, openingBalance = 0) =>
+    json(await send('POST', '/api/accounts', { name, color: '#5e6ad2', openingBalance }))
+
+  it('creates accounts with any opening balance, negative included', async () => {
+    const res = await send('POST', '/api/accounts', { name: 'Card', color: '#5e6ad2', openingBalance: -120.555 })
+    expect(res.status).toBe(201)
+    expect((await json(res)).openingBalance).toBe(-120.56)
+  })
+
+  it('refuses a transaction, rule or import pointing to an unknown account', async () => {
+    const tx = { label: 'X', amount: 1, type: 'expense', date: '2026-12-01', categories: [], accountId: 'nope' }
+    expect((await send('POST', '/api/transactions', tx)).status).toBe(400)
+    expect((await send('PUT', '/api/transactions/t1', { accountId: 'nope' })).status).toBe(400)
+    const rule = { ...tx, frequency: 'monthly', interval: 1, startDate: '2099-01-01' }
+    expect((await send('POST', '/api/recurring', rule)).status).toBe(400)
+    const commit = { transactions: [{ ...tx, importRef: 'csv:1' }], rules: [] }
+    expect((await send('POST', '/api/imports/commit', commit)).status).toBe(400)
+    expect(stored().transactions).toHaveLength(1)
+  })
+
+  it('moves transactions between accounts in bulk', async () => {
+    const bank = await newAccount('Bank')
+    expect(await json(await send('PATCH', '/api/transactions/account', { ids: ['t1'], accountId: bank.id }))).toEqual({ updated: 1 })
+    expect(stored().transactions[0].accountId).toBe(bank.id)
+    await send('PATCH', '/api/transactions/account', { ids: ['t1'], accountId: '' })
+    expect(stored().transactions[0]).not.toHaveProperty('accountId')
+  })
+
+  it('refuses a transfer to the same account or an unknown one', async () => {
+    const bank = await newAccount('Bank')
+    const base = { date: '2026-12-01', amount: 10, fromAccountId: bank.id }
+    expect((await send('POST', '/api/transfers', { ...base, toAccountId: bank.id })).status).toBe(400)
+    expect((await send('POST', '/api/transfers', { ...base, toAccountId: 'nope' })).status).toBe(400)
+  })
+
+  it('turns a transaction into a transfer in one save, keeping its bank reference', async () => {
+    const bank = await newAccount('Bank')
+    const savings = await newAccount('Savings')
+    const imported = { transactions: [{ label: 'To savings', amount: 200, type: 'expense', date: '2026-12-02', categories: [], importRef: 'csv:ref', accountId: bank.id }], rules: [] }
+    await send('POST', '/api/imports/commit', imported)
+    const tx = stored().transactions.find((t: { importRef?: string }) => t.importRef === 'csv:ref')
+    const res = await send('POST', '/api/transfers', {
+      date: tx.date, amount: tx.amount, fromAccountId: bank.id, toAccountId: savings.id, replaceTransactionId: tx.id,
+    })
+    expect(res.status).toBe(201)
+    expect((await json(res)).importRef).toBe('csv:ref')
+    expect(stored().transactions.some((t: { id: string }) => t.id === tx.id)).toBe(false)
+    // Importing the same bank row again adds nothing
+    expect(await json(await send('POST', '/api/imports/commit', imported))).toEqual({ created: 0, skipped: 1 })
+  })
+
+  it('only deletes an account with no history', async () => {
+    const bank = await newAccount('Bank')
+    await send('PATCH', '/api/transactions/account', { ids: ['t1'], accountId: bank.id })
+    const refused = await send('DELETE', `/api/accounts/${bank.id}`)
+    expect(refused.status).toBe(409)
+    expect((await json(refused)).error).toMatch(/Archive/)
+    expect((await send('PUT', `/api/accounts/${bank.id}`, { archived: true })).status).toBe(200)
+    const unused = await newAccount('Unused')
+    expect((await send('DELETE', `/api/accounts/${unused.id}`)).status).toBe(200)
+  })
+
+  it('refuses a restore whose records point to accounts it lacks', async () => {
+    const res = await send('POST', '/api/settings/import', {
+      ...seed, transactions: [{ ...seed.transactions[0], accountId: 'ghost' }],
+    })
+    expect(res.status).toBe(400)
+    expect((await json(res)).error).toMatch(/unknown account/)
   })
 })

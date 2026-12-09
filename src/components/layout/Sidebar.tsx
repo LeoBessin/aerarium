@@ -1,5 +1,5 @@
 import { NavLink } from 'react-router-dom'
-import { LayoutDashboard, List, Calendar, Settings, Coins, LogOut, Sun, Moon, Monitor, Repeat } from 'lucide-react'
+import { LayoutDashboard, List, Calendar, Settings, Coins, LogOut, Sun, Moon, Monitor, Repeat, Wallet } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { api } from '@/lib/api'
 import { useTheme } from '@/hooks/useTheme'
@@ -10,15 +10,18 @@ const THEME_LABEL = { dark: 'Dark theme', light: 'Light theme', system: 'System 
 const nav = [
   { to: '/', icon: LayoutDashboard, label: 'Dashboard' },
   { to: '/transactions', icon: List, label: 'Transactions' },
+  { to: '/accounts', icon: Wallet, label: 'Accounts' },
   { to: '/recurring', icon: Repeat, label: 'Recurring' },
   { to: '/calendar', icon: Calendar, label: 'Calendar' },
 ]
 
 interface Props {
   onLogout: () => void
+  /** Phones show the sidebar as a drawer: it fills its container and has no fixed width. */
+  drawer?: boolean
 }
 
-export function Sidebar({ onLogout }: Props) {
+export function Sidebar({ onLogout, drawer }: Props) {
   const { preference, cycleTheme } = useTheme()
   const ThemeIcon = THEME_ICON[preference]
 
@@ -28,7 +31,7 @@ export function Sidebar({ onLogout }: Props) {
   }
 
   return (
-    <aside className="flex flex-col w-[220px] min-h-screen bg-surface border-r border-border shrink-0">
+    <aside className={cn('flex flex-col bg-surface border-r border-border shrink-0', drawer ? 'h-full w-64' : 'w-[220px] min-h-screen')}>
       {/* Logo */}
       <div className="flex items-center gap-2.5 px-4 py-4 border-b border-border">
         <div className="h-6 w-6 rounded-md bg-accent flex items-center justify-center">
@@ -38,7 +41,7 @@ export function Sidebar({ onLogout }: Props) {
       </div>
 
       {/* Nav */}
-      <nav className="flex-1 p-2 space-y-0.5">
+      <nav className="flex-1 p-2 space-y-0.5" aria-label="Main">
         {nav.map(({ to, icon: Icon, label }) => (
           <NavLink
             key={to}
@@ -46,7 +49,8 @@ export function Sidebar({ onLogout }: Props) {
             end={to === '/'}
             className={({ isActive }) =>
               cn(
-                'flex items-center gap-2.5 px-3 py-1.5 rounded-md text-sm transition-colors',
+                'flex items-center gap-2.5 px-3 py-1.5 rounded-md text-sm transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-accent',
+                drawer && 'py-2.5',
                 isActive
                   ? 'bg-accent/10 text-accent'
                   : 'text-text-muted hover:bg-surface-overlay hover:text-text-secondary'
@@ -65,7 +69,8 @@ export function Sidebar({ onLogout }: Props) {
           to="/settings"
           className={({ isActive }) =>
             cn(
-              'flex items-center gap-2.5 px-3 py-1.5 rounded-md text-sm transition-colors',
+              'flex items-center gap-2.5 px-3 py-1.5 rounded-md text-sm transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-accent',
+              drawer && 'py-2.5',
               isActive
                 ? 'bg-accent/10 text-accent'
                 : 'text-text-muted hover:bg-surface-overlay hover:text-text-secondary'

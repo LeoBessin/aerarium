@@ -4,6 +4,7 @@ import { readData, writeData } from '../store.js'
 import { recurringInput } from '../../../src/lib/schemas.js'
 import { parse } from '../validate.js'
 import { catchUpRecurring } from '../recurring.js'
+import { accountsExist } from '../accounts.js'
 
 const router = Router()
 
@@ -16,6 +17,7 @@ router.post('/', (req, res) => {
   const input = parse(recurringInput, req.body, res)
   if (!input) return
   const data = readData()
+  if (!accountsExist(data, [input.accountId], res)) return
   const rule = { ...input, id: uuid() }
   data.recurring.push(rule)
   const created = catchUpRecurring(data)
@@ -34,6 +36,7 @@ router.put('/:id', (req, res) => {
   const { id: _id, lastCreated, ...current } = data.recurring[idx]
   const input = parse(recurringInput, { ...current, ...req.body }, res)
   if (!input) return
+  if (!accountsExist(data, [input.accountId], res)) return
   data.recurring[idx] = { ...input, id: req.params.id, ...(lastCreated ? { lastCreated } : {}) }
   const created = catchUpRecurring(data)
   writeData(data)

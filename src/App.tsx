@@ -6,6 +6,8 @@ import TransactionsPage from '@/pages/TransactionsPage'
 import CalendarPage from '@/pages/CalendarPage'
 import RecurringPage from '@/pages/RecurringPage'
 import SettingsPage from '@/pages/SettingsPage'
+import PeriodReportPage from '@/pages/PeriodReportPage'
+import AccountsPage from '@/pages/AccountsPage'
 import ImportPage from '@/pages/ImportPage'
 import { LockScreen } from '@/components/auth/LockScreen'
 import { Toaster } from '@/components/ui/toaster'
@@ -44,7 +46,9 @@ export default function App() {
               <Route path="/transactions" element={<TransactionsPage />} />
               <Route path="/transactions/import" element={<ImportPage />} />
               <Route path="/calendar" element={<CalendarPage />} />
+              <Route path="/periods/:id" element={<PeriodReportPage />} />
               <Route path="/recurring" element={<RecurringPage />} />
+              <Route path="/accounts" element={<AccountsPage />} />
               <Route path="/settings" element={<SettingsPage />} />
             </Route>
           </Routes>

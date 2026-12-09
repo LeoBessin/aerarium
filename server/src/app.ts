@@ -10,6 +10,8 @@ import settingsRouter from './routes/settings.js'
 import importsRouter from './routes/imports.js'
 import backupsRouter from './routes/backups.js'
 import recurringRouter from './routes/recurring.js'
+import accountsRouter from './routes/accounts.js'
+import transfersRouter from './routes/transfers.js'
 import authRouter, { isValidSession, COOKIE_NAME } from './routes/auth.js'
 import { errorHandler } from './validate.js'
 import { STATIC_DIR } from './paths.js'
@@ -70,11 +72,20 @@ export function createApp() {
   app.use('/api/imports', importsRouter)
   app.use('/api/backups', backupsRouter)
   app.use('/api/recurring', recurringRouter)
+  app.use('/api/accounts', accountsRouter)
+  app.use('/api/transfers', transfersRouter)
   // An unknown API path is an error, not the app's HTML page
   app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }))
 
   // Serve the built frontend
-  app.use(express.static(STATIC_DIR))
+  app.use(express.static(STATIC_DIR, {
+    setHeaders(res, file) {
+      // Built files have a content hash in their name: a new build means a new name
+      if (file.includes(`${path.sep}assets${path.sep}`)) res.setHeader('Cache-Control', 'public, max-age=31536000, immutable')
+      // The service worker must be re-checked on every load to pick up a new version
+      else if (file.endsWith(`${path.sep}sw.js`)) res.setHeader('Cache-Control', 'no-cache')
+    },
+  }))
   app.get('*', (_req, res) => {
     res.sendFile(path.join(STATIC_DIR, 'index.html'))
   })

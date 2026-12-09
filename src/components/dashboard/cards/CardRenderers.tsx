@@ -4,13 +4,14 @@ import {
   XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid
 } from 'recharts'
 import { TrendingUp, TrendingDown } from 'lucide-react'
-import type { DashboardCard, Transaction, Budget, Period } from '@/types'
-import { formatCurrency, categoryColor, isoToday } from '@/lib/utils'
+import type { Account, DashboardCard, Transaction, Transfer, Budget, Period } from '@/types'
+import { balanceHistory, balances, monthEndDay } from '@/lib/accounts'
+import { formatCurrency, formatDateShort, categoryColor, isoToday } from '@/lib/utils'
 import { useTheme } from '@/hooks/useTheme'
 import { chartColors, type ChartColors } from '@/lib/theme'
 import {
   avgDailyPerPeriod, budgetVsActual, categoryBreakdown, dailyBreakdown, netCard,
-  topCategories, topCategoryPerPeriod, totalCard,
+  topCategories, topCategoryPerPeriod, totalCard, type BudgetBar,
 } from '@/lib/metrics'
 
 // The numbers come from lib/metrics; these components only draw them.
@@ -20,6 +21,8 @@ export interface CardProps {
   transactions: Transaction[]
   budgets: Budget[]
   periods: Period[]
+  accounts: Account[]
+  transfers: Transfer[]
   currency: string
   /** The month to scope all cards to */
   month: Date
@@ -226,11 +229,40 @@ export function AvgDailyPerPeriodCard({ card, transactions, periods, currency, m
 }
 
 // ── Budget vs Actual Card ─────────────────────────────────────────────────────
-export function BudgetVsActualCard({ transactions, budgets, currency, month }: CardProps) {
-  const c = chartColors(useTheme().resolved)
-  const data = useCardData(() => budgetVsActual(transactions, budgets, month), [transactions, budgets], month)
+function BudgetTooltip({ active, payload, currency }: {
+  active?: boolean; payload?: { payload: BudgetBar }[]; currency: string
+}) {
+  const bar = payload?.[0]?.payload
+  if (!active || !bar) return null
+  const left = bar.Budget - bar.Actual
+  return (
+    <div className="bg-surface-raised border border-border rounded-md px-3 py-2 text-xs shadow-lg space-y-0.5">
+      <p className="text-text-muted">{bar.label} · {bar.span}</p>
+      <p className="text-text-primary">
+        <span className="text-text-muted mr-1">Budget:</span>{formatCurrency(bar.Budget, currency)}
+        {bar.carried > 0 && <span className="text-danger"> (−{formatCurrency(bar.carried, currency)} overspent before)</span>}
+      </p>
+      <p className="text-text-primary"><span className="text-text-muted mr-1">Spent:</span>{formatCurrency(bar.Actual, currency)}</p>
+      <p className={left < 0 ? 'text-danger' : 'text-success'}>
+        {left < 0 ? `${formatCurrency(-left, currency)} over` : `${formatCurrency(left, currency)} left`}
+      </p>
+    </div>
+  )
+}
 
-  if (!data.length) return <div className="flex items-center justify-center h-full text-text-muted text-sm">No budgets set</div>
+export function BudgetVsActualCard({ transactions, budgets, periods, currency, month }: CardProps) {
+  const c = chartColors(useTheme().resolved)
+  const data = useCardData(
+    now => budgetVsActual(transactions, budgets, periods, month, now), [transactions, budgets, periods], month,
+  )
+
+  if (!data.length) {
+    return (
+      <div className="flex items-center justify-center h-full text-text-muted text-sm">
+        {budgets.length ? 'No budget applies to this month' : 'No budgets set'}
+      </div>
+    )
+  }
 
   return (
     <ResponsiveContainer width="100%" height="100%">
@@ -238,7 +270,7 @@ export function BudgetVsActualCard({ transactions, budgets, currency, month }: C
         <CartesianGrid strokeDasharray="3 3" stroke={c.grid} />
         <XAxis dataKey="label" tick={chartTick(c)} />
         <YAxis tick={chartTick(c)} tickFormatter={v => formatCurrency(v, currency)} width={70} />
-        <Tooltip content={<TooltipContent currency={currency} />} />
+        <Tooltip content={<BudgetTooltip currency={currency} />} />
         <Bar dataKey="Budget" fill={c.neutralBar} radius={[3, 3, 0, 0]} />
         <Bar dataKey="Actual" radius={[3, 3, 0, 0]}>
           {data.map((entry, i) => (
@@ -372,6 +404,62 @@ export function CategoryBreakdownCard({ card, transactions, currency, month }: C
           </BarChart>
         </ResponsiveContainer>
       </div>
+    </div>
+  )
+}
+
+// ── Account Balances Card ─────────────────────────────────────────────────────
+// Number: each account's balance at the end of the viewed month (today for the
+// current one). Line: the total over the 12 months up to the viewed one.
+export function AccountBalancesCard({ card, transactions, accounts, transfers, currency, month }: CardProps) {
+  const c = chartColors(useTheme().resolved)
+  const data = useCardData(now => {
+    const day = monthEndDay(month, now)
+    // An archived account only matters while it still holds money
+    const list = balances(accounts, transactions, transfers, day).filter(b => !b.account.archived || b.balance !== 0)
+    return {
+      day,
+      list,
+      total: list.reduce((s, b) => s + b.balance, 0),
+      history: card.chartType === 'line' ? balanceHistory(accounts, transactions, transfers, month, now) : [],
+    }
+  }, [accounts, transactions, transfers, card.chartType], month)
+
+  if (!accounts.length) {
+    return <div className="flex items-center justify-center h-full text-text-muted text-sm text-center px-4">No accounts yet. Add them under Accounts.</div>
+  }
+
+  if (card.chartType === 'line') {
+    return (
+      <ResponsiveContainer width="100%" height="100%">
+        <AreaChart data={data.history} margin={{ left: 8, right: 8, top: 4, bottom: 4 }}>
+          <CartesianGrid strokeDasharray="3 3" stroke={c.grid} />
+          <XAxis dataKey="label" tick={chartTick(c)} />
+          <YAxis tick={chartTick(c)} tickFormatter={v => formatCurrency(v, currency)} width={80} />
+          <Tooltip content={<TooltipContent currency={currency} />} />
+          <Area type="monotone" dataKey="value" name="Total" stroke={c.accent} fill={c.accent} fillOpacity={0.15} activeDot={{ stroke: c.surface }} />
+        </AreaChart>
+      </ResponsiveContainer>
+    )
+  }
+
+  return (
+    <div className="flex flex-col h-full p-1 gap-3 min-h-0">
+      <div>
+        <p className={`text-3xl font-bold tabular-nums ${data.total < 0 ? 'text-expense' : 'text-text-primary'}`}>
+          {formatCurrency(data.total, currency)}
+        </p>
+        <p className="text-xs text-text-muted mt-1">Total on {formatDateShort(data.day)}</p>
+      </div>
+      <ul className="space-y-1.5 overflow-y-auto min-h-0">
+        {data.list.map(({ account, balance }) => (
+          <li key={account.id} className="flex items-center gap-2 text-xs tabular-nums">
+            <span className="h-2 w-2 rounded-full shrink-0" style={{ backgroundColor: account.color }} aria-hidden />
+            <span className="flex-1 truncate text-text-secondary">{account.name}</span>
+            <span className={balance < 0 ? 'text-expense font-medium' : 'text-text-primary font-medium'}>{formatCurrency(balance, currency)}</span>
+          </li>
+        ))}
+      </ul>
     </div>
   )
 }

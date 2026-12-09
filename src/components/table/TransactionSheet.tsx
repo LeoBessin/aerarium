@@ -1,12 +1,14 @@
 import { useState, useEffect, useMemo, useRef } from 'react'
-import { X, Plus } from 'lucide-react'
+import { X, Plus, ArrowRightLeft } from 'lucide-react'
+import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { CategoryChips } from '@/components/ui/category-chips'
+import { AccountSelect } from '@/components/accounts/AccountDialogs'
 import { cn, isoToday, formatCurrency, latestByLabel, suggestCategories } from '@/lib/utils'
 import { roundCents } from '@/lib/money'
-import type { RecurringFrequency, Transaction } from '@/types'
+import type { Account, RecurringFrequency, Transaction } from '@/types'
 
 interface Props {
   open: boolean
@@ -14,11 +16,21 @@ interface Props {
   transaction: Transaction | null
   allTransactions: Transaction[]
   currency: string
+  /** Accounts offered (not archived). */
+  accounts: Account[]
+  /** Every account, to show an archived one the transaction is already in. */
+  allAccounts: Account[]
+  /** Preselected for a new transaction. */
+  defaultAccountId?: string
+  /** Offered for an existing transaction when there are accounts to transfer between. */
+  onMakeTransfer?: () => void
   /** `repeat`: also repeat it on this schedule from its date (new transactions only). */
   onSave: (data: Omit<Transaction, 'id'>, repeat?: RecurringFrequency) => Promise<void>
 }
 
-export function TransactionSheet({ open, onOpenChange, transaction, allTransactions, currency, onSave }: Props) {
+export function TransactionSheet({
+  open, onOpenChange, transaction, allTransactions, currency, accounts, allAccounts, defaultAccountId, onMakeTransfer, onSave,
+}: Props) {
   const [label, setLabel] = useState('')
   const [amount, setAmount] = useState('')
   const [type, setType] = useState<'income' | 'expense'>('expense')
@@ -27,6 +39,7 @@ export function TransactionSheet({ open, onOpenChange, transaction, allTransacti
   const [catInput, setCatInput] = useState('')
   const [saving, setSaving] = useState(false)
   const [repeat, setRepeat] = useState<RecurringFrequency | 'never'>('never')
+  const [accountId, setAccountId] = useState('')
   const [error, setError] = useState<string | null>(null)
 
   const suggestedCategories = useMemo(() => suggestCategories(allTransactions), [allTransactions])
@@ -61,14 +74,17 @@ export function TransactionSheet({ open, onOpenChange, transaction, allTransacti
       setType(transaction.type)
       setDate(transaction.date)
       setCategories(transaction.categories)
+      setAccountId(transaction.accountId ?? '')
     } else {
       setLabel(''); setAmount(''); setType('expense'); setDate(isoToday()); setCategories([])
+      setAccountId(defaultAccountId ?? '')
     }
     setCatInput('')
     setActiveIndex(-1)
     setError(null)
     setRepeat('never')
     typeTouched.current = false
+    // defaultAccountId is read when the sheet opens, not tracked while it's open
   }, [transaction, open])
 
   /** Carry over the fields of the last transaction with this label, never clobbering user input. */
@@ -117,7 +133,8 @@ export function TransactionSheet({ open, onOpenChange, transaction, allTransacti
     setSaving(true)
     try {
       await onSave(
-        { label: label.trim(), amount: roundCents(value), type, date, categories },
+        // '' clears the account of an existing transaction
+        { label: label.trim(), amount: roundCents(value), type, date, categories, accountId },
         repeat === 'never' ? undefined : repeat,
       )
     } catch (err) {
@@ -127,40 +144,54 @@ export function TransactionSheet({ open, onOpenChange, transaction, allTransacti
     }
   }
 
-  if (!open) return null
+  // An archived account stays listed for a transaction already in it
+  const accountChoices = accountId && !accounts.some(a => a.id === accountId)
+    ? [...accounts, ...allAccounts.filter(a => a.id === accountId)]
+    : accounts
 
   return (
-    <>
-      {/* Backdrop */}
-      <div
-        className="fixed inset-0 z-40 bg-scrim-soft"
-        onClick={() => onOpenChange(false)}
-      />
-      {/* Sheet */}
-      <div className={cn(
-        'fixed right-0 top-0 bottom-0 z-50 w-[420px] bg-surface border-l border-border shadow-2xl flex flex-col',
-        'animate-in slide-in-from-right-full duration-200'
-      )}>
+    // A Radix dialog shaped as a side sheet: Esc closes it, focus stays inside
+    // while it's open and returns to the row afterwards
+    <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
+      <DialogPrimitive.Portal>
+        <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-scrim-soft" />
+        <DialogPrimitive.Content
+          aria-describedby={undefined}
+          // Esc first closes the label suggestions, then the sheet
+          onEscapeKeyDown={e => {
+            if (labelFocused && labelSuggestions.length) {
+              e.preventDefault()
+              setLabelFocused(false)
+            }
+          }}
+          className={cn(
+            'fixed right-0 top-0 bottom-0 z-50 w-full sm:w-[420px] bg-surface sm:border-l border-border shadow-2xl flex flex-col',
+            'data-[state=open]:animate-in data-[state=open]:slide-in-from-right-full duration-200 focus:outline-none',
+          )}
+        >
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-border">
-          <h2 className="text-sm font-semibold text-text-primary">
+        <div className="flex items-center justify-between px-4 sm:px-6 py-4 border-b border-border">
+          <DialogPrimitive.Title className="text-sm font-semibold text-text-primary">
             {transaction ? 'Edit transaction' : 'New transaction'}
-          </h2>
-          <Button variant="ghost" size="icon" onClick={() => onOpenChange(false)}>
-            <X className="h-4 w-4" />
-          </Button>
+          </DialogPrimitive.Title>
+          <DialogPrimitive.Close asChild>
+            <Button variant="ghost" size="icon" aria-label="Close">
+              <X className="h-4 w-4" />
+            </Button>
+          </DialogPrimitive.Close>
         </div>
 
         {/* Form */}
-        <form id="transaction-form" onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-5">
+        <form id="transaction-form" onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
           {/* Type toggle */}
           <div className="space-y-1.5">
-            <Label>Type</Label>
-            <div className="flex rounded-md border border-border overflow-hidden">
+            <Label id="tx-type">Type</Label>
+            <div className="flex rounded-md border border-border overflow-hidden" role="group" aria-labelledby="tx-type">
               {(['expense', 'income'] as const).map(t => (
                 <button
                   key={t}
                   type="button"
+                  aria-pressed={type === t}
                   onClick={() => { typeTouched.current = true; setType(t) }}
                   className={cn(
                     'flex-1 py-1.5 text-sm font-medium transition-colors capitalize',
@@ -252,6 +283,7 @@ export function TransactionSheet({ open, onOpenChange, transaction, allTransacti
             <Input
               id="amount"
               type="number"
+              inputMode="decimal"
               min="0"
               step="0.01"
               placeholder="0.00"
@@ -272,6 +304,13 @@ export function TransactionSheet({ open, onOpenChange, transaction, allTransacti
               required
             />
           </div>
+
+          {(accountChoices.length > 0 || accountId) && (
+            <div className="space-y-1.5">
+              <Label htmlFor="tx-account">Account</Label>
+              <AccountSelect id="tx-account" label="Account" accounts={accountChoices} value={accountId} onChange={setAccountId} none="No account" className="w-full" />
+            </div>
+          )}
 
           {/* Repeat: new transactions only; existing rules are edited on the Recurring page */}
           {!transaction && (
@@ -334,8 +373,15 @@ export function TransactionSheet({ open, onOpenChange, transaction, allTransacti
         </form>
 
         {/* Footer */}
-        <div className="px-6 py-4 border-t border-border flex items-center gap-2 justify-end">
+        <div className="px-4 sm:px-6 py-4 border-t border-border flex flex-wrap items-center gap-2 justify-end">
           {error && <p role="alert" className="text-xs text-danger mr-auto">{error}</p>}
+          {!error && transaction && onMakeTransfer && (
+            <Button type="button" variant="ghost" size="sm" className="mr-auto" onClick={onMakeTransfer}
+              title="Money moved between two of your accounts: not income or spending">
+              <ArrowRightLeft className="h-3.5 w-3.5" />
+              This was a transfer
+            </Button>
+          )}
           <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
           {/* Outside the <form> in the DOM, so it's tied to it by id: a plain onClick
               would skip the browser's required/min checks. */}
@@ -343,7 +389,8 @@ export function TransactionSheet({ open, onOpenChange, transaction, allTransacti
             {saving ? 'Saving…' : transaction ? 'Save changes' : 'Add transaction'}
           </Button>
         </div>
-      </div>
-    </>
+        </DialogPrimitive.Content>
+      </DialogPrimitive.Portal>
+    </DialogPrimitive.Root>
   )
 }

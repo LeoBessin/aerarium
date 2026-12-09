@@ -3,6 +3,8 @@ import { Pause, Pencil, Play, Plus, Repeat, Trash2 } from 'lucide-react'
 import { useRecurring } from '@/hooks/useRecurring'
 import { useSettings } from '@/hooks/useSettings'
 import { useTransactions } from '@/hooks/useTransactions'
+import { useAccounts } from '@/hooks/useAccounts'
+import { AccountSelect } from '@/components/accounts/AccountDialogs'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -14,7 +16,7 @@ import { describeSchedule, occurrencesBetween, upcoming } from '@/lib/recurring'
 import { recurringInput, describeIssues } from '@/lib/schemas'
 import { errorMessage, notify } from '@/lib/toast'
 import { categoryColor, cn, formatCurrency, formatDate, isoToday, latestByLabel, suggestCategories } from '@/lib/utils'
-import type { RecurringFrequency, RecurringRule } from '@/types'
+import type { Account, RecurringFrequency, RecurringRule } from '@/types'
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 
@@ -28,6 +30,7 @@ export default function RecurringPage() {
   const { rules, loading, create, update, remove } = useRecurring()
   const { settings } = useSettings()
   const { transactions, reload: reloadTransactions } = useTransactions()
+  const { accounts } = useAccounts()
   const [editing, setEditing] = useState<RecurringRule | 'new' | null>(null)
   const money = (n: number) => formatCurrency(n, settings.currency)
   const today = isoToday()
@@ -48,7 +51,10 @@ export default function RecurringPage() {
   }, [active])
 
   async function save(input: RecurringInput) {
-    const created = editing && editing !== 'new' ? await update(editing.id, input) : await create(input)
+    // A cleared end date or account is sent as '': left out, the server would keep the old one
+    const created = editing && editing !== 'new'
+      ? await update(editing.id, { ...input, endDate: input.endDate ?? '', accountId: input.accountId ?? '' })
+      : await create(input)
     setEditing(null)
     if (created) {
       reloadTransactions()
@@ -103,7 +109,7 @@ export default function RecurringPage() {
 
   return (
     <div className="flex flex-col h-full">
-      <div className="flex items-center gap-3 px-6 py-4 border-b border-border">
+      <div className="flex flex-wrap items-center gap-3 px-4 sm:px-6 py-4 border-b border-border">
         <div className="flex-1">
           <h1 className="text-sm font-semibold text-text-primary">Recurring</h1>
           <p className="text-xs text-text-muted mt-0.5">Added to your transactions automatically on their date</p>
@@ -119,7 +125,7 @@ export default function RecurringPage() {
         </Button>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-6 space-y-6">
+      <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
         {loading ? (
           <p className="text-sm text-text-muted">Loading…</p>
         ) : rules.length === 0 ? (
@@ -156,6 +162,7 @@ export default function RecurringPage() {
         onOpenChange={open => { if (!open) setEditing(null) }}
         labels={knownLabels}
         categories={knownCategories}
+        accounts={accounts}
         today={today}
         onSave={save}
       />
@@ -173,12 +180,13 @@ function emptyForm(today: string): RecurringInput {
   return { label: '', amount: 0, type: 'expense', categories: [], frequency: 'monthly', interval: 1, startDate: today }
 }
 
-function RecurringDialog({ rule, open, onOpenChange, labels, categories, today, onSave }: {
+function RecurringDialog({ rule, open, onOpenChange, labels, categories, accounts, today, onSave }: {
   rule: RecurringRule | null
   open: boolean
   onOpenChange: (open: boolean) => void
   labels: string[]
   categories: string[]
+  accounts: Account[]
   today: string
   onSave: (input: RecurringInput) => Promise<void>
 }) {
@@ -320,6 +328,22 @@ function RecurringDialog({ rule, open, onOpenChange, labels, categories, today, 
             />
             <datalist id="rec-categories">{categories.filter(c => !form.categories.includes(c)).map(c => <option key={c} value={c} />)}</datalist>
           </div>
+
+          {accounts.length > 0 && (
+            <div className="space-y-1.5">
+              <Label htmlFor="rec-account">Account</Label>
+              <AccountSelect
+                id="rec-account"
+                label="Account"
+                // An archived account stays listed for a rule already in it
+                accounts={accounts.filter(a => !a.archived || a.id === form.accountId)}
+                value={form.accountId ?? ''}
+                onChange={v => set({ accountId: v || undefined })}
+                none="No account"
+                className="w-full"
+              />
+            </div>
+          )}
 
           <div className="rounded-md bg-surface-overlay/60 px-3 py-2 text-xs text-text-secondary space-y-1" aria-live="polite">
             {valid.success ? (

@@ -3,6 +3,7 @@ import { readData, writeData } from '../store.js'
 import { v4 as uuid } from 'uuid'
 import { importCommitInput } from '../../../src/lib/schemas.js'
 import { parse } from '../validate.js'
+import { accountsExist } from '../accounts.js'
 import type { Transaction } from '../../../src/types/index.js'
 
 const router = Router()
@@ -30,7 +31,9 @@ router.post('/commit', (req, res) => {
   if (!body) return
 
   const data = readData()
-  const knownRefs = new Set(data.transactions.map(t => t.importRef).filter(Boolean))
+  if (!accountsExist(data, body.transactions.map(t => t.accountId), res)) return
+  // A row turned into a transfer keeps its bank reference there
+  const knownRefs = new Set([...data.transactions, ...data.transfers].map(t => t.importRef).filter(Boolean))
   const created: Transaction[] = []
   for (const tx of body.transactions) {
     if (knownRefs.has(tx.importRef)) continue

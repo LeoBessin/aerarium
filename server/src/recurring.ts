@@ -42,5 +42,6 @@ function fromRule(rule: RecurringRule, date: string): Transaction {
     date,
     categories: [...rule.categories],
     recurringId: rule.id,
+    ...(rule.accountId ? { accountId: rule.accountId } : {}),
   }
 }

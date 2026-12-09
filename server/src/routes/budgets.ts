@@ -3,8 +3,17 @@ import { readData, writeData } from '../store.js'
 import { v4 as uuid } from 'uuid'
 import { budgetInput } from '../../../src/lib/schemas.js'
 import { parse } from '../validate.js'
+import type { Budget } from '../../../src/types/index.js'
 
 const router = Router()
+
+/** One budget per category and scope (monthly, or one period name): the
+ *  Budget vs Actual card shows one bar for each. */
+const sameScope = (a: Omit<Budget, 'id'>, b: Omit<Budget, 'id'>) =>
+  a.category === b.category && (a.periodLabel ?? '') === (b.periodLabel ?? '')
+
+const conflict = (b: Omit<Budget, 'id'>) =>
+  `There is already a ${b.periodLabel ? `“${b.periodLabel}”` : 'monthly'} budget for ${b.category}`
 
 router.get('/', (_req, res) => {
   res.json(readData().budgets)
@@ -14,10 +23,7 @@ router.post('/', (req, res) => {
   const input = parse(budgetInput, req.body, res)
   if (!input) return
   const data = readData()
-  // One budget per category: the Budget vs Actual card shows one bar each
-  if (data.budgets.some(b => b.category === input.category)) {
-    return res.status(409).json({ error: `There is already a budget for ${input.category}` })
-  }
+  if (data.budgets.some(b => sameScope(b, input))) return res.status(409).json({ error: conflict(input) })
   const budget = { ...input, id: uuid() }
   data.budgets.push(budget)
   writeData(data)
@@ -31,8 +37,8 @@ router.put('/:id', (req, res) => {
   const { id: _ignored, ...current } = data.budgets[idx]
   const input = parse(budgetInput, { ...current, ...req.body }, res)
   if (!input) return
-  if (data.budgets.some(b => b.id !== req.params.id && b.category === input.category)) {
-    return res.status(409).json({ error: `There is already a budget for ${input.category}` })
+  if (data.budgets.some(b => b.id !== req.params.id && sameScope(b, input))) {
+    return res.status(409).json({ error: conflict(input) })
   }
   data.budgets[idx] = { ...input, id: req.params.id }
   writeData(data)

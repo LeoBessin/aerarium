@@ -7,16 +7,20 @@ A self-hosted personal finance tracker. Track transactions, define periods, buil
 ## Features
 
 - **Transactions** — add income and expenses with labels, amounts, date, and multiple categories. Label autocomplete and category suggestions based on your history.
-- **Period calendar** — drag to create named, color-coded time periods (payslip cycles, trips, projects…). Period label autocomplete from past entries.
+- **Period calendar** — drag to create named, color-coded time periods (payslip cycles, trips, projects…), or tap a day on a phone, or use the arrow keys and Enter. Period label autocomplete from past entries.
+- **Period reports** — open a period from the calendar to see what it cost, per day and by category, compared with the previous period of the same name, with its budgets and largest expenses.
+- **Accounts** — track the balance of each bank account, savings account or wallet from an opening balance. Money moved between your accounts is a transfer: it changes balances but never counts as income or spending. Any transaction can be turned into a transfer, a selection can be moved to an account in one go, and a bank CSV import goes into the account you pick.
 - **Custom dashboard** — drag-and-resize cards. Available card types:
   - **Total** — sum of income or expenses with trend vs previous month
   - **Top Categories** — biggest categories as a bar or pie chart
   - **Daily Breakdown** — cumulative net flow per day
   - **Avg Daily per Period** — average daily spend per period, merged by name
-  - **Budget vs Actual** — compare monthly budgets against real spend
+  - **Budget vs Actual** — compare budgets (after any overspending carried in) against real spend
+  - **Account Balances** — each account's balance at the end of the month, or the total over a year
   - **Top Category per Period** — per-day average per category, one tab per period
   - **Category Breakdown** — transaction totals by label within each category, one tab per category
-- **Monthly budgets** — set spending caps per category
+- **Budgets** — spending caps per category, for each month or for each period with a given name. Optionally, overspending is taken off the next month's (or period's) budget; unspent budget never carries over.
+- **Works on a phone, installable** — the layout adapts to small screens, and the app can be installed to the home screen (it opens offline to the lock screen; your data is never stored in the browser's cache). A home-screen shortcut opens "Add a transaction" directly.
 - **Password protection** — single master password via environment variable, session cookie with 24h TTL. Repeated wrong passwords lock the client IP out for increasing periods (1 minute, doubling up to 1 hour).
 - **Recurring transactions** — rent, salary, subscriptions: every N weeks, months or years, with an optional end date. Each occurrence is added as a normal transaction on its date (you can edit or delete it like any other), and the bank CSV import flags it as a duplicate when the same payment arrives. Rules can be paused, edited (future occurrences only) or stopped from the Recurring page, or created by choosing "Repeats" when adding a transaction.
 - **Bank CSV import** — upload your bank's CSV export from the Transactions page. Each merchant is matched to your existing labels and categories (or the bank's own category as a fallback), likely duplicates of manual entries are unchecked, and internal transfers are skipped. Your corrections are saved as rules, so the next import is classified automatically and re-importing the same file adds nothing.

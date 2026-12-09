@@ -4,7 +4,7 @@
  * linked to.
  */
 import { endOfMonth, endOfYear, format, startOfMonth, startOfYear, subMonths } from 'date-fns'
-import type { Transaction } from '@/types'
+import type { Account, Transaction } from '@/types'
 import { mainCategory, UNCATEGORISED } from '@/lib/metrics'
 import { roundCents } from '@/lib/money'
 
@@ -19,9 +19,14 @@ export interface TxFilters {
   to: string
   /** Any of these (UNCATEGORISED matches transactions without one); empty for all. */
   categories: string[]
+  /** Account ids (NO_ACCOUNT matches transactions without one); empty for all. */
+  accounts: string[]
 }
 
-export const NO_FILTERS: TxFilters = { q: '', type: 'all', from: '', to: '', categories: [] }
+/** Account filter value for transactions that aren't in any account. */
+export const NO_ACCOUNT = 'none'
+
+export const NO_FILTERS: TxFilters = { q: '', type: 'all', from: '', to: '', categories: [], accounts: [] }
 
 const ISO = /^\d{4}-\d{2}-\d{2}$/
 
@@ -37,6 +42,7 @@ export function filtersFromParams(params: URLSearchParams): TxFilters {
     from: date('from'),
     to: date('to'),
     categories: params.getAll('cat').filter(Boolean),
+    accounts: params.getAll('acct').filter(Boolean),
   }
 }
 
@@ -48,11 +54,12 @@ export function filtersToParams(f: TxFilters): URLSearchParams {
   if (f.from) p.set('from', f.from)
   if (f.to) p.set('to', f.to)
   f.categories.forEach(c => p.append('cat', c))
+  f.accounts.forEach(a => p.append('acct', a))
   return p
 }
 
 export const isFiltered = (f: TxFilters) =>
-  !!(f.q || f.type !== 'all' || f.from || f.to || f.categories.length)
+  !!(f.q || f.type !== 'all' || f.from || f.to || f.categories.length || f.accounts.length)
 
 // ── Search ─────────────────────────────────────────────────────────────────
 
@@ -93,7 +100,9 @@ export function searchMatcher(q: string): (t: Transaction) => boolean {
 export function applyFilters(transactions: Transaction[], f: TxFilters): Transaction[] {
   const matches = searchMatcher(f.q)
   const cats = new Set(f.categories)
+  const accounts = new Set(f.accounts)
   return transactions.filter(t =>
+    (!accounts.size || accounts.has(t.accountId ?? NO_ACCOUNT)) &&
     (f.type === 'all' || t.type === f.type) &&
     (!f.from || t.date >= f.from) &&
     (!f.to || t.date <= f.to) &&
@@ -167,8 +176,11 @@ function csvText(value: string): string {
  * per transaction, oldest first. Starts with a byte-order mark so Excel reads
  * accents as UTF-8.
  */
-export function toCsv(transactions: Transaction[]): string {
-  const header = ['Date', 'Label', 'Type', 'Amount', 'Main category', 'Other categories']
+export function toCsv(transactions: Transaction[], accounts: Account[] = []): string {
+  // The Account column only when accounts are in use
+  const withAccount = accounts.length > 0
+  const accountName = (id?: string) => accounts.find(a => a.id === id)?.name ?? ''
+  const header = ['Date', 'Label', 'Type', 'Amount', 'Main category', 'Other categories', ...(withAccount ? ['Account'] : [])]
   const rows = [...transactions]
     .sort((a, b) => a.date.localeCompare(b.date) || a.label.localeCompare(b.label))
     .map(t => [
@@ -178,6 +190,7 @@ export function toCsv(transactions: Transaction[]): string {
       (t.type === 'income' ? t.amount : -t.amount).toFixed(2),
       csvText(t.categories.length ? mainCategory(t) : ''),
       csvText(t.categories.slice(1).join('; ')),
+      ...(withAccount ? [csvText(accountName(t.accountId))] : []),
     ].join(','))
   return '﻿' + [header.join(','), ...rows].join('\r\n') + '\r\n'
 }

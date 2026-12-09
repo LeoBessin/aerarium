@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useEffect, useRef } from 'react'
 import {
   format, startOfMonth, endOfMonth, startOfWeek, endOfWeek,
   addDays, addMonths, subMonths, isSameMonth, isSameDay, parseISO,
@@ -20,6 +20,15 @@ export function CalendarView() {
   const [dragStart, setDragStart] = useState<Date | null>(null)
   const [dragEnd, setDragEnd] = useState<Date | null>(null)
   const [isDragging, setIsDragging] = useState(false)
+  /** The day that takes keyboard focus in the grid (one tab stop for the whole month). */
+  const [focusDay, setFocusDay] = useState<Date>(new Date())
+  const gridRef = useRef<HTMLDivElement>(null)
+
+  // Arrow keys move focus to the new day once it's rendered
+  useEffect(() => {
+    const el = gridRef.current?.querySelector<HTMLElement>(`[data-day="${format(focusDay, 'yyyy-MM-dd')}"]`)
+    if (el && gridRef.current?.contains(document.activeElement)) el.focus()
+  }, [focusDay, current])
 
   const monthStart = startOfMonth(current)
   const monthEnd = endOfMonth(current)
@@ -65,29 +74,53 @@ export function CalendarView() {
     })
   }
 
-  function handleDayMouseDown(day: Date) {
+  /** Open the new-period dialog for a range (or one day). */
+  function openNew(start: Date, end: Date) {
+    setEditingPeriod(null)
+    setDragStart(start < end ? start : end)
+    setDragEnd(start < end ? end : start)
+    setModalOpen(true)
+  }
+
+  // Pointer events cover mouse, pen and touch. With a mouse or pen you drag
+  // across days to pick a range; a touch is a tap on one day, so swiping
+  // still scrolls the page (the dialog lets you change the end date).
+  function handleDayPointerDown(day: Date, e: React.PointerEvent) {
+    if (e.button !== 0) return
+    if (e.pointerType === 'touch') return
     setDragStart(day)
     setDragEnd(day)
     setIsDragging(true)
   }
 
-  function handleDayMouseEnter(day: Date) {
+  function handleDayPointerEnter(day: Date) {
     if (isDragging) setDragEnd(day)
   }
 
-  function handleDayMouseUp(day: Date) {
+  function handleDayPointerUp(day: Date, e: React.PointerEvent) {
+    if (e.pointerType === 'touch') {
+      openNew(day, day)
+      return
+    }
     setIsDragging(false)
-    if (dragStart) {
-      const start = dragStart < day ? dragStart : day
-      const end = dragStart < day ? day : dragStart
-      setEditingPeriod(null)
-      setDragStart(start)
-      setDragEnd(end)
-      setModalOpen(true)
+    if (dragStart) openNew(dragStart, day)
+  }
+
+  /** Keyboard: Enter or Space on a day starts a period there; arrows move between days. */
+  function handleDayKeyDown(day: Date, e: React.KeyboardEvent) {
+    const moves: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault()
+      openNew(day, day)
+    } else if (e.key in moves) {
+      e.preventDefault()
+      const next = addDays(day, moves[e.key])
+      if (!isSameMonth(next, current)) setCurrent(startOfMonth(next))
+      setFocusDay(next)
     }
   }
 
-  function openEdit(p: Period, e: React.MouseEvent) {
+  function openEdit(p: Period, e: React.SyntheticEvent) {
     e.stopPropagation()
     setEditingPeriod(p)
     setModalOpen(true)
@@ -101,19 +134,19 @@ export function CalendarView() {
   }
 
   return (
-    <div className="flex flex-col h-full select-none" onMouseLeave={() => setIsDragging(false)}>
+    <div className="flex flex-col h-full select-none" onPointerLeave={() => setIsDragging(false)}>
       {/* Header */}
-      <div className="flex items-center gap-3 px-6 py-4 border-b border-border">
-        <h2 className="text-sm font-semibold text-text-primary flex-1">
+      <div className="flex flex-wrap items-center gap-2 sm:gap-3 px-4 sm:px-6 py-3 sm:py-4 border-b border-border">
+        <h2 className="text-sm font-semibold text-text-primary flex-1" aria-live="polite">
           {format(current, 'MMMM yyyy')}
         </h2>
-        <Button variant="ghost" size="icon" onClick={() => setCurrent(d => subMonths(d, 1))}>
+        <Button variant="ghost" size="icon" onClick={() => setCurrent(d => subMonths(d, 1))} aria-label="Previous month">
           <ChevronLeft className="h-4 w-4" />
         </Button>
-        <Button variant="ghost" size="icon" onClick={() => setCurrent(new Date())}>
-          <span className="text-xs">Today</span>
+        <Button variant="ghost" size="sm" onClick={() => setCurrent(new Date())}>
+          Today
         </Button>
-        <Button variant="ghost" size="icon" onClick={() => setCurrent(d => addMonths(d, 1))}>
+        <Button variant="ghost" size="icon" onClick={() => setCurrent(d => addMonths(d, 1))} aria-label="Next month">
           <ChevronRight className="h-4 w-4" />
         </Button>
         <Button size="sm" onClick={() => { setEditingPeriod(null); setDragStart(null); setDragEnd(null); setModalOpen(true) }}>
@@ -123,37 +156,48 @@ export function CalendarView() {
       </div>
 
       {/* Day headers */}
-      <div className="grid grid-cols-7 border-b border-border">
+      <div className="grid grid-cols-7 border-b border-border" aria-hidden>
         {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(d => (
           <div key={d} className="py-2 text-center text-xs font-medium text-text-muted">
-            {d}
+            <span className="sm:hidden">{d[0]}</span>
+            <span className="hidden sm:inline">{d}</span>
           </div>
         ))}
       </div>
 
       {/* Grid */}
       <div
-        className="flex-1 grid grid-cols-7"
-        onMouseUp={() => setIsDragging(false)}
+        ref={gridRef}
+        className="flex-1 grid grid-cols-7 auto-rows-fr"
+        onPointerUp={() => setIsDragging(false)}
+        role="group"
+        aria-label="Days. Press Enter on a day to add a period from it; arrow keys move between days."
       >
         {days.map((day, idx) => {
           const dayPeriods = getPeriodsForDay(day)
           const isToday = isSameDay(day, new Date())
           const isCurrentMonth = isSameMonth(day, current)
           const inDrag = inDragRange(day)
+          const iso = format(day, 'yyyy-MM-dd')
+          const focusable = isSameDay(day, isSameMonth(focusDay, current) ? focusDay : monthStart)
 
           return (
             <div
               key={idx}
+              data-day={iso}
+              tabIndex={focusable ? 0 : -1}
+              aria-label={`${format(day, 'EEEE d MMMM')}${dayPeriods.length ? `, ${dayPeriods.map(p => p.label).join(', ')}` : ''}`}
               className={cn(
-                'min-h-[100px] p-1.5 border-b border-r border-border/50 cursor-pointer relative',
+                'min-h-[64px] sm:min-h-[100px] p-1 sm:p-1.5 border-b border-r border-border/50 cursor-pointer relative',
                 !isCurrentMonth && 'opacity-40',
                 inDrag && 'bg-accent/5',
-                'hover:bg-surface-overlay/50 transition-colors'
+                'hover:bg-surface-overlay/50 transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent'
               )}
-              onMouseDown={() => handleDayMouseDown(day)}
-              onMouseEnter={() => handleDayMouseEnter(day)}
-              onMouseUp={() => handleDayMouseUp(day)}
+              onPointerDown={e => handleDayPointerDown(day, e)}
+              onPointerEnter={() => handleDayPointerEnter(day)}
+              onPointerUp={e => handleDayPointerUp(day, e)}
+              onKeyDown={e => handleDayKeyDown(day, e)}
+              onFocus={() => { if (!isSameDay(day, focusDay)) setFocusDay(day) }}
             >
               <span className={cn(
                 'text-xs font-medium inline-flex h-5 w-5 items-center justify-center rounded-full',
@@ -171,12 +215,21 @@ export function CalendarView() {
                   const end = parseISO(p.endDate)
                   const isStart = isSameDay(day, start)
                   const isEnd = isSameDay(day, end)
+                  // One focusable band per period on screen: its first visible day
+                  const firstShown = isStart || isSameDay(day, calStart) || (day.getDay() === 1 && start < day)
                   return (
-                    <div
+                    <button
+                      type="button"
                       key={p.id}
+                      tabIndex={isStart || isSameDay(day, calStart) ? 0 : -1}
+                      aria-hidden={!firstShown || undefined}
+                      aria-label={`Edit period ${p.label}, ${format(start, 'd MMM')} to ${format(end, 'd MMM')}`}
+                      onPointerDown={e => e.stopPropagation()}
+                      onPointerUp={e => e.stopPropagation()}
+                      onKeyDown={e => e.stopPropagation()}
                       onClick={(e) => openEdit(p, e)}
                       className={cn(
-                        'chip-band h-5 flex items-center px-1.5 text-2xs font-medium truncate cursor-pointer transition-all',
+                        'chip-band w-full h-5 flex items-center px-1.5 text-2xs font-medium truncate cursor-pointer transition-all text-left focus:outline-none focus-visible:ring-1 focus-visible:ring-accent',
                         // brightening washes out a pale tint, so light mode darkens instead
                         'hover:brightness-95 dark:hover:brightness-110',
                         isStart && 'rounded-l-sm',
@@ -194,8 +247,8 @@ export function CalendarView() {
                         paddingLeft: isStart ? 6 : 4,
                       } as React.CSSProperties}
                     >
-                      {isStart && p.label}
-                    </div>
+                      {(isStart || firstShown) && p.label}
+                    </button>
                   )
                 })}
               </div>
