@@ -36,6 +36,7 @@ export interface Budget {
 
 export type CardType =
   | 'total'
+  | 'net'
   | 'top-categories'
   | 'daily-breakdown'
   | 'avg-daily-per-period'

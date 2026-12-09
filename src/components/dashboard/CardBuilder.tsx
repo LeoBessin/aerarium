@@ -11,6 +11,7 @@ import { v4 as uuid } from 'uuid'
 
 const CARD_TYPES: { type: CardType; label: string; description: string; chartTypes: ChartType[] }[] = [
   { type: 'total', label: 'Total', description: 'Sum of income or expenses with trend', chartTypes: ['number'] },
+  { type: 'net', label: 'Net Balance', description: 'Income minus expenses with trend', chartTypes: ['number'] },
   { type: 'top-categories', label: 'Top Categories', description: 'Biggest spending categories', chartTypes: ['bar', 'pie'] },
   { type: 'daily-breakdown', label: 'Daily Breakdown', description: 'Spend per day within the selected month', chartTypes: ['bar'] as ChartType[] },
   { type: 'avg-daily-per-period', label: 'Avg Daily per Period', description: 'Average daily spend by period', chartTypes: ['bar'] },

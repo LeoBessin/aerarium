@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { X, GripVertical } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
-  TotalCard, TopCategoriesCard, DailyBreakdownCard,
+  TotalCard, NetCard, TopCategoriesCard, DailyBreakdownCard,
   AvgDailyPerPeriodCard, BudgetVsActualCard, TopCategoryPerPeriodCard, CategoryBreakdownCard
 } from './cards/CardRenderers'
 import type { CardProps } from './cards/CardRenderers'
@@ -26,6 +26,7 @@ export function CardWrapper({ card, transactions, budgets, periods, currency, mo
   function renderCard() {
     switch (card.type) {
       case 'total': return <TotalCard {...cardProps} />
+      case 'net': return <NetCard {...cardProps} />
       case 'top-categories': return <TopCategoriesCard {...cardProps} />
       case 'daily-breakdown': return <DailyBreakdownCard {...cardProps} />
       case 'avg-daily-per-period': return <AvgDailyPerPeriodCard {...cardProps} />

@@ -103,6 +103,49 @@ export function TotalCard({ card, transactions, currency, month }: CardProps) {
   )
 }
 
+// ── Net Balance Card ──────────────────────────────────────────────────────────
+// Income minus expenses for the month, compared with the previous month
+export function NetCard({ card, transactions, currency, month }: CardProps) {
+  function totals(m: Date) {
+    const list = filterToMonth(transactions, m, { ...card, config: { ...card.config, direction: 'both' } }, [])
+    let income = 0, expense = 0
+    list.forEach(t => { if (t.type === 'income') income += t.amount; else expense += t.amount })
+    return { income, expense, net: income - expense, count: list.length }
+  }
+
+  const cur = totals(month)
+  const prev = totals(subMonths(month, 1))
+  const delta = cur.net - prev.net
+  const positive = cur.net >= 0
+
+  return (
+    <div className="flex flex-col h-full justify-between p-1">
+      <div>
+        <p className={`text-3xl font-bold tabular-nums ${positive ? 'text-income' : 'text-expense'}`}>
+          {positive && cur.net > 0 ? '+' : ''}{formatCurrency(cur.net, currency)}
+        </p>
+        <p className="text-xs text-text-muted mt-1">Net balance</p>
+      </div>
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between text-xs tabular-nums">
+          <span className="text-text-muted">Income</span>
+          <span className="text-income font-medium">{formatCurrency(cur.income, currency)}</span>
+        </div>
+        <div className="flex items-center justify-between text-xs tabular-nums">
+          <span className="text-text-muted">Expenses</span>
+          <span className="text-expense font-medium">−{formatCurrency(cur.expense, currency)}</span>
+        </div>
+        {prev.count > 0 && delta !== 0 && (
+          <div className={`flex items-center gap-1 text-xs font-medium ${delta > 0 ? 'text-income' : 'text-expense'}`}>
+            {delta > 0 ? <TrendingUp className="h-3.5 w-3.5" /> : <TrendingDown className="h-3.5 w-3.5" />}
+            {delta > 0 ? '+' : '−'}{formatCurrency(Math.abs(delta), currency)} vs {format(subMonths(month, 1), 'MMM')}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
 // ── Top Categories Card ───────────────────────────────────────────────────────
 export function TopCategoriesCard({ card, transactions, currency, month }: CardProps) {
   const { resolved: theme } = useTheme()

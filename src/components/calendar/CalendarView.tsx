@@ -37,6 +37,26 @@ export function CalendarView() {
     [periods, calStart, calEnd]
   )
 
+  const legend = useMemo(() => {
+    const groups = new Map<string, { label: string; color: string; periods: Period[] }>()
+    periods.forEach(p => {
+      const g = groups.get(p.label)
+      if (g) g.periods.push(p)
+      else groups.set(p.label, { label: p.label, color: p.color, periods: [p] })
+    })
+    return [...groups.values()]
+  }, [periods])
+
+  // Move the calendar to the occurrence closest to the month being viewed
+  function jumpTo(group: Period[]) {
+    const ref = startOfMonth(current).getTime()
+    const nearest = group.reduce((best, p) => {
+      const d = Math.abs(parseISO(p.startDate).getTime() - ref)
+      return d < best.d ? { p, d } : best
+    }, { p: group[0], d: Infinity }).p
+    setCurrent(parseISO(nearest.startDate))
+  }
+
   function getPeriodsForDay(day: Date) {
     return visiblePeriods.filter(p => {
       const start = parseISO(p.startDate)
@@ -184,17 +204,21 @@ export function CalendarView() {
         })}
       </div>
 
-      {/* Periods legend */}
-      {periods.length > 0 && (
-        <div className="px-6 py-3 border-t border-border flex flex-wrap gap-3">
-          {periods.map(p => (
+      {/* Periods legend — one entry per label */}
+      {legend.length > 0 && (
+        <div className="px-6 py-3 border-t border-border flex flex-wrap gap-x-4 gap-y-2">
+          {legend.map(g => (
             <button
-              key={p.id}
-              onClick={() => { setEditingPeriod(p); setModalOpen(true) }}
+              key={g.label}
+              onClick={() => jumpTo(g.periods)}
+              title={`Go to nearest "${g.label}" period`}
               className="flex items-center gap-1.5 text-xs text-text-secondary hover:text-text-primary transition-colors"
             >
-              <span className="h-2 w-2 rounded-full" style={{ backgroundColor: p.color }} />
-              {p.label}
+              <span className="h-2 w-2 rounded-full" style={{ backgroundColor: g.color }} />
+              {g.label}
+              {g.periods.length > 1 && (
+                <span className="text-text-muted tabular-nums">{g.periods.length}</span>
+              )}
             </button>
           ))}
         </div>
